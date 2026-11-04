@@ -11,7 +11,7 @@ Personal settings never come from slop: they live in sessionator's own
                       (mcp.atlassian.com dropped)
 
 It also installs the glob guard (sstor_glob_guard.py) as a PreToolUse hook on Bash, keeping an
-instance on its own glob; the hook does nothing where .sstor/glob is absent.
+instance on its own glob; the hook does nothing where .slop/glob (or .sstor/glob) is absent.
 
 The merge is skipped when the source is missing or is the target itself. The target is written atomically and
 kept out of git through the repo's untracked info/exclude (never a tracked .gitignore).

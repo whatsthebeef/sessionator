@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict check of .sstor/local-run.json, the board's local-run spec that `slop init` writes.
+"""Strict check of .slop/local-run.json (.sstor/ before the move), the board's local-run spec that `slop init` writes.
 
 The file is {"build"?: string, "launch": string}. sstor runs these commands in the session's
 server window, so anything else (other keys, other types, an empty launch) is refused.
@@ -19,7 +19,7 @@ ALLOWED = {'build', 'launch'}
 
 
 def fail(message: str) -> NoReturn:
-    print(f'sstor: .sstor/local-run.json: {message}', file=sys.stderr)
+    print(f'sstor: local-run.json: {message}', file=sys.stderr)
     sys.exit(1)
 
 
@@ -44,8 +44,9 @@ def validate(spec: object) -> dict[str, str]:
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit('usage: sstor_local_run.py <checkout>')
-    path = Path(sys.argv[1]) / '.sstor' / 'local-run.json'
-    if not path.is_file():
+    root = Path(sys.argv[1])
+    path = next((p for p in (root / '.slop' / 'local-run.json', root / '.sstor' / 'local-run.json') if p.is_file()), None)
+    if path is None:
         return
     try:
         spec = json.loads(path.read_text())

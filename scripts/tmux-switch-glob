@@ -1,0 +1,7 @@
+#!/bin/bash
+match=$(tmux list-sessions -F '#S' | grep -F "$1" | head -1)
+if [ -n "$match" ]; then
+  tmux switch-client -t "$match"
+else
+  tmux display-message "No session matching '$1'"
+fi

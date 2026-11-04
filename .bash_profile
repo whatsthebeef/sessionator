@@ -100,6 +100,14 @@ tdev() { sstor --project=tenmen ${@:+-i "$@"}; }
 
 alias python="python3"
 
+# sstor-aws <profile> [<env>]: sign in and export AWS_PROFILE/PL_ENV into this shell (a script can't change its caller's)
+sstor-aws() {
+  case " $* " in
+    *" --resolve "*|*" --list "*|*" -h "*|*" --help "*) command sstor-aws "$@" ;;
+    *) local out; out="$(command sstor-aws "$@")" && eval "$out" ;;
+  esac
+}
+
 ##### Styles
 
 if [[ $MYSHELL =~ bash ]]; then

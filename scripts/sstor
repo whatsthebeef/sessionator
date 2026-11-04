@@ -4,6 +4,18 @@ set -euo pipefail
 SSTOR_DIR="$HOME/dev/sessionator"
 SSTOR_PY="$SSTOR_DIR/scripts"
 
+# A checkout's slop directory: .slop, or .sstor in a checkout that hasn't moved to .slop yet.
+slop_dir() {
+  if [[ -e "$1/.slop" || ! -e "$1/.sstor" ]]; then echo "$1/.slop"; else echo "$1/.sstor"; fi
+}
+
+# A checkout's project config: slop.conf (what slop init reads), else sstor.conf from before the rename.
+slop_conf() {
+  local sd
+  sd="$(slop_dir "$1")"
+  if [[ -f "$sd/slop.conf" || ! -f "$sd/sstor.conf" ]]; then echo "$sd/slop.conf"; else echo "$sd/sstor.conf"; fi
+}
+
 # Everything that talks to slop goes through the slop CLI (the slop repo's apps/cli).
 SLOP_CLI="${SLOP_CLI:-slop}"
 MERGE_WAIT_S=1800
@@ -90,26 +102,22 @@ DERGE=false
 SYNC=false
 DEPLOY=false
 GLOB=""
+LOOK=false
 TAKE_OVER=false
-RESOLVE=false
+TELEPORT=false
 NEW=false
 NEW_TYPE=""
 NEW_CATEGORY=""
-NEW_ROUTINE=false
 NEW_PROMPT=""
 ENV_NAME=""
 READY=false
 CHECKPOINT=false
 DONE=false
 FINALISED=""
-REVIEW=""
 PROJECT=""
 INSTANCE=""
 FORCE=false
 NO_SLOP=false
-TELEPORT=auto
-TELEPORT_SESSION=""
-TELEPORT_RUN=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -129,15 +137,14 @@ while [[ $# -gt 0 ]]; do
     --sync) SYNC=true ;;
     --glob=*) GLOB="${1#--glob=}" ;;
     --glob) GLOB="$2"; shift ;;
+    --look=*) GLOB="${1#--look=}"; LOOK=true ;;
+    --look) GLOB="$2"; LOOK=true; shift ;;
     --take-over) TAKE_OVER=true ;;
-    --teleport) TELEPORT=on ;;
-    --no-teleport) TELEPORT=off ;;
-    --resolve) RESOLVE=true ;;
+    --teleport) TELEPORT=true ;;
     --force) FORCE=true ;;
     --new) NEW=true ;;
     --same|--sub|--super) NEW_TYPE="${1#--}" ;;
     --feature|--task|--bug) NEW_CATEGORY="${1#--}" ;;
-    --routine) NEW_ROUTINE=true ;;
     --env=*) ENV_NAME="${1#--env=}" ;;
     --env)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "--env needs an environment name"; exit 1; }
@@ -147,8 +154,9 @@ while [[ $# -gt 0 ]]; do
     --done) DONE=true ;;
     --finalised=*) FINALISED="${1#--finalised=}" ;;
     --finalised) FINALISED="$2"; shift ;;
-    --review=*) REVIEW="${1#--review=}" ;;
-    --review) REVIEW="$2"; shift ;;
+    --review|--review=*)
+      echo "sstor: --review is gone: look at a glob with sstor --look <id>" >&2
+      exit 2 ;;
     --deploy) DEPLOY=true ;;
     -r|--reload)
       set +u
@@ -169,58 +177,56 @@ Session management:
   -p, --project <name>    Target project (inferred from cwd if omitted)
   -i, --instance <name>   Target instance (worktree)
   -s, --server <cmd>      Start a server window with the given command
-                          (default: the board's local-run spec, .sstor/local-run.json)
+                          (default: the board's local-run spec, .slop/local-run.json)
   -k, --kill              Kill current/target session, switch to next
   -e, --end               Kill current/target session (allows last session)
   -d, --delete            Delete instance: kill session, remove worktree, delete branch
   -l, --list              List all instances for the project
 
-Slop globs (through the slop CLI; board from SLOP_BOARD in .sstor/sstor.conf):
-  --glob <id>             Pick up a glob (slop pick-up), make its worktree on its branch,
-                          slop init + personal settings, launch /run-glob. Also the way in when
-                          a glob conflicts with <base> or its run is stuck: a queued or standby
-                          machine run is taken over by itself, and you're asked before an active
-                          one is stopped (its unpushed work is lost)
-  --take-over             With --glob: stop an active machine run without asking (for scripts)
-                          With --glob, when the glob's run is a cloud routine you own and its
-                          worktree has no local Claude conversation yet, sstor carries on that
-                          routine's conversation (claude --teleport) instead of a fresh /run-glob
-  --teleport              With --glob: always teleport into the routine's session (fails if the
-                          glob has no cloud session, or someone else owns the routine)
-  --no-teleport           With --glob: never teleport; start a fresh /run-glob
-  --resolve               Advanced, rarely needed: resolve a conflict entirely by hand, with no
-                          Claude session. Use plain --glob instead unless you know you want this.
-                          With --glob: merge origin/<base> into the glob's branch, opening your
-                          mergetool on any conflicts, then commit (<id>: Merge <base>) and push.
-                          Uses the glob's worktree (made if missing); refuses uncommitted changes;
-                          never launches Claude or force-pushes. SSTOR_CHECKS="<cmd>" runs fast
-                          checks before the commit. If you abort the mergetool the merge stays in
-                          progress: git mergetool to continue, git merge --abort to drop it
+Slop globs (through the slop CLI; board from SLOP_BOARD in .slop/slop.conf):
+  Every glob gets its own worktree (~/dev/<project>__worktrees/<project>-<id>, on the glob's
+  branch) and its own tmux session with Claude Code in it. To work on a glob without a worktree
+  or session, use the slop CLI directly (slop work <id>).
+  --glob <id>             Pick the glob up, make its worktree (or reuse it), install the agent set
+                          and open its session. Also the way in when a glob conflicts with its base
+                          or its run is stuck: a queued or standby machine run is taken over by
+                          itself, and you're asked before an active one is stopped. A new worktree
+                          runs slop work, which carries on the routine's cloud session when it's
+                          yours and starts a fresh /run-glob when there is none; a reused one
+                          continues its local conversation
+  --look <id>             Open a glob to look at it, in the same worktree and session as --glob,
+                          without picking it up: its run, implementer and status stay as they
+                          are. A new worktree runs slop work --look (a plain Claude session to ask
+                          about the glob, no /run-glob); a reused one continues its conversation
+  --take-over             Ignored: slop work asks in the claude window before stopping an active run
+  --teleport              With --glob: insist on carrying on the glob's routine session (claude
+                          --teleport), even when it isn't your routine or the checkout has a
+                          conversation; refused when the run has no cloud session
   --env <name>            With --glob or --new: the glob's environment (one of the board's
                           environments that allow branch deploys); with --deploy: deploy there
                           instead of the glob's environment
-  --force                 With --glob/--new: skip the check that the local base branch is pushed
+  --force                 With --new: skip the check that the local base branch is pushed
   --new "<prompt>"        Create a glob through slop's intake (slop new; same by default),
-     [--same|--sub|--super] [--feature|--task|--bug] [--routine] [--env <name>]
-                          then pick it up. Subs and --routine sames are left to a routine
-                          (nothing opens locally)
-  --ready                 /finalise in Claude, then slop ready (push, mark the PR ready)
-  --checkpoint            /finalise in Claude, slop's merge-and-continue for a super, then merge
+     [--same|--sub|--super] [--feature|--task|--bug] [--env <name>]
+                          then open it like --glob
+  --ready                 slop finalise, then slop ready (push, mark the PR ready)
+  --checkpoint            slop finalise, slop's merge-and-continue for a super, then merge
                           origin/<base> into the glob branch and push
-  -m, --merge             /finalise in Claude, then slop merge (like the glob's Merge button)
+  -m, --merge             slop finalise, then slop merge (like the glob's Merge button)
   -g, --derge             --merge, wait for slop to finish merging, then delete the instance
   --done                  Delete the instance of a glob merged elsewhere
-  --finalised <id>        With --ready/--checkpoint/--merge/--derge: /finalise <id> already ran
-                          in Claude
+  --finalised             With --ready/--checkpoint/--merge/--derge: slop finalise already ran
 
-An instance is for one glob (recorded in <worktree>/.sstor/glob; a Claude hook blocks switching it
-to another glob's branch). --ready, --checkpoint, --merge and --derge stop at once, without waiting
-for /finalise, when the worktree isn't on the glob's branch or Claude isn't running in its window.
-  --review <id|sha>       Review a glob's changes or a commit (no code changes)
+An instance is for one glob (recorded in <worktree>/.slop/glob; a Claude hook blocks switching it
+to another glob's branch).
 
 Deploy:
-  --deploy [--env <name>] Run the project's .sstor/deploy.sh <env> from the current branch, with
+  --deploy [--env <name>] Run the project's .slop/deploy.sh <env> from the current branch, with
                           the glob's environment (from slop) as $1 and SLOP_ENV
+
+AWS (.slop/aws.conf, env=profile lines; see sstor-aws --help):
+  A new session with an environment gets AWS_PROFILE and PL_ENV for it, signing in with
+  aws sso login (in the browser) when needed. Elsewhere: sstor-aws <profile> [<env>]
 
 Slop:
   init [board]            slop init [board] in this checkout (the board's agent set), then merge
@@ -233,14 +239,14 @@ Config:
   --no-slop               Skip all slop integration (auto-detected when no SLOP_BOARD or slop CLI)
   -r, --reload            Reload bash profile and tmux config
 
-Project config (.sstor/sstor.conf):
+Project config (.slop/slop.conf; .sstor/ and sstor.conf are still read in checkouts that haven't moved):
   SLOP_BOARD              The project's board in slop (read by the slop CLI)
   (SERVER_BUILD, SERVER_CMD, PORT_BASE, SERVER_URL_TEMPLATE are deprecated: used only while
-   .sstor/local-run.json is absent, with a warning)
+   .slop/local-run.json is absent, with a warning)
 
-Local run (.sstor/local-run.json, from the board's local-run spec via slop init):
+Local run (.slop/local-run.json, from the board's local-run spec via slop init):
   The server window runs "<build> && <launch>" with SLOP_GLOB, SLOP_ENV, SLOP_BOARD,
-  SLOP_WORKTREE and SLOP_URL_FILE (<checkout>/.sstor/.url) set. The launch script picks its
+  SLOP_WORKTREE and SLOP_URL_FILE (<checkout>/.slop/.url) set. The launch script picks its
   own ports (sstor-port <base> prints the first free one) and writes its URL to SLOP_URL_FILE.
 
 Environment:
@@ -288,7 +294,7 @@ fi
 # Auto-detect: no slop when there's no SLOP_BOARD configured
 if ! $NO_SLOP; then
   SLOP_BOARD=""
-  for conf in "$REPO_DIR/.sstor/sstor.conf" "$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${INSTANCE:-_}/.sstor/sstor.conf"; do
+  for conf in "$(slop_conf "$REPO_DIR")" "$(slop_conf "$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${INSTANCE:-_}")"; do
     [[ -f "$conf" ]] && SLOP_BOARD=$(sed -n 's/^SLOP_BOARD=//p' "$conf" | head -1) && break
   done
   SLOP_BOARD="${SLOP_BOARD%\"}"; SLOP_BOARD="${SLOP_BOARD#\"}"
@@ -322,7 +328,7 @@ fi
 
 # Trigger project deploy script
 if $DEPLOY; then
-  DEPLOY_SCRIPT="$REPO_DIR/.sstor/deploy.sh"
+  DEPLOY_SCRIPT="$(slop_dir "$REPO_DIR")/deploy.sh"
   if [[ ! -x "$DEPLOY_SCRIPT" ]]; then
     echo "No deploy script found at $DEPLOY_SCRIPT"
     exit 1
@@ -341,7 +347,7 @@ if $DEPLOY; then
   fi
 
   cd "$DEPLOY_DIR"
-  # .sstor/deploy.sh <env> is the repo's single deploy entry point (slop's deploys run it too).
+  # .slop/deploy.sh <env> is the repo's single deploy entry point (slop's deploys run it too).
   # The environment is --env, else the glob's environment in slop (a glob's branch is its ID).
   DEPLOY_ENV="$ENV_NAME"
   DEPLOY_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
@@ -386,161 +392,89 @@ require_base_pushed() {
   fi
 }
 
-# --new creates a glob through slop's intake; subs and --routine sames stay with a routine.
+# --new creates a glob through slop's intake, then opens it like --glob.
 if $NEW && $NO_SLOP; then
-  echo "sstor: --new requires slop (remove --no-slop or configure SLOP_BOARD in .sstor/sstor.conf)" >&2
+  echo "sstor: --new requires slop (remove --no-slop or configure SLOP_BOARD in .slop/slop.conf)" >&2
   exit 1
 fi
 if $NEW; then
-  [[ -n "$NEW_PROMPT" ]] || { echo "Usage: sstor --new [--same|--sub|--super] [--feature|--task|--bug] [--routine] [--env <name>] \"<prompt>\""; exit 1; }
+  [[ -n "$NEW_PROMPT" ]] || { echo "Usage: sstor --new [--same|--sub|--super] [--feature|--task|--bug] [--env <name>] \"<prompt>\""; exit 1; }
   require_slop
   require_base_pushed || exit 1
   NEW_ARGS=()
   [[ -n "$NEW_TYPE" ]] && NEW_ARGS+=("--$NEW_TYPE")
   [[ -n "$NEW_CATEGORY" ]] && NEW_ARGS+=("--$NEW_CATEGORY")
-  $NEW_ROUTINE && NEW_ARGS+=(--routine)
   [[ -n "$ENV_NAME" ]] && NEW_ARGS+=(--env "$ENV_NAME")
   CREATED=$(cd "$REPO_DIR" && slop_cli new ${NEW_ARGS[@]+"${NEW_ARGS[@]}"} --json "$NEW_PROMPT") || exit 1
   ID=$(json_field id <<<"$CREATED")
-  TYPE=$(json_field type <<<"$CREATED")
-  STATUS=$(json_field status <<<"$CREATED")
-  echo "sstor: created $ID ($TYPE, $(json_field category <<<"$CREATED")): $STATUS" >&2
-  if [[ "$(json_field routine <<<"$CREATED")" == "true" ]] || [[ "$TYPE" == "sub" ]] || $NEW_ROUTINE; then
-    echo "$ID is with a routine ($STATUS). Watch it on the board, or take it over with: sstor --glob $ID"
-    exit 0
-  fi
+  echo "sstor: created $ID ($(json_field type <<<"$CREATED"), $(json_field category <<<"$CREATED")): $(json_field status <<<"$CREATED")" >&2
   GLOB="$ID"
 fi
 
-# Whether --glob carries on the glob's cloud routine conversation (claude --teleport) instead of starting
-# /run-glob: its current run has a cloud session, you own the routine (only the owner can teleport), and,
-# unless --teleport forces it, the glob's worktree has no local Claude conversation yet. Sets
-# TELEPORT_SESSION and TELEPORT_RUN; fails only when --teleport was asked for and can't be done.
-teleport_choice() {
-  local id="$1" glob_json me facts session owner run dir encoded
-  glob_json=$(cd "$REPO_DIR" && slop_cli glob "$id" --json) || return 1
-  me=$(cd "$REPO_DIR" && slop_cli whoami) || return 1
-  facts=$(python3 -c 'import json, sys
-run = (json.load(sys.stdin) or {}).get("currentRun") or {}
-print(run.get("sessionId") or "", run.get("routineOwner") or "", run.get("id") or "", sep="\t")' <<<"$glob_json") || return 1
-  IFS=$'\t' read -r session owner run <<<"$facts"
-  teleport_skip() {
-    if [[ "$TELEPORT" == on ]]; then echo "sstor: can't teleport into $id: $1" >&2; return 1; fi
-    return 0
-  }
-  # The ID is typed into the Claude window, so only a cloud session ID gets through.
-  [[ "$session" =~ ^cse_[A-Za-z0-9]+$ ]] || { teleport_skip "it has no cloud routine session"; return; }
-  if [[ "$(tr 'A-Z' 'a-z' <<<"$owner")" != "$(tr 'A-Z' 'a-z' <<<"$me")" ]]; then
-    teleport_skip "the routine belongs to ${owner:-someone else}; open its session on claude.ai instead"; return
-  fi
-  dir="$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${id}"
-  # Claude keeps a directory's conversations under ~/.claude/projects/<path with every non-alphanumeric as ->.
-  encoded=$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$dir")
-  if [[ "$TELEPORT" != on ]] && compgen -G "$HOME/.claude/projects/$encoded/*.jsonl" >/dev/null; then
-    echo "sstor: $id already has a local Claude conversation; starting /run-glob (--teleport to carry on the routine's instead)" >&2
-    return 0
-  fi
-  TELEPORT_SESSION="$session"
-  TELEPORT_RUN="$run"
-  echo "sstor: carrying on $id's routine conversation ($session) here" >&2
-}
-
-# --glob picks up the glob (slop waits for its branch) before anything is created locally.
+# --glob: every glob has its own worktree. slop work picks it up, adds the worktree on the glob's
+# branch and installs the agent set; a worktree that already exists is reused (slop pick-up and
+# slop init in it), since adding it again would fail.
+GLOB_WORKTREE_NEW=false
 if [[ -n "$GLOB" ]] && $NO_SLOP; then
-  echo "sstor: --glob requires slop (remove --no-slop or configure SLOP_BOARD in .sstor/sstor.conf)" >&2
+  echo "sstor: --glob requires slop (remove --no-slop or configure SLOP_BOARD in .slop/slop.conf)" >&2
   exit 1
 fi
-if [[ -n "$GLOB" ]] && ! $RESOLVE; then
+if [[ -n "$GLOB" ]]; then
   require_slop
-  $NEW || require_base_pushed || exit 1
-  # Read the routine run before picking up: the pick-up supersedes it.
-  if [[ "$TELEPORT" != off ]]; then
-    teleport_choice "$GLOB" || exit 1
+  GLOB_ID_RE='^s[1-9][0-9]*[ftbh][1-9][0-9]*$'
+  [[ "$GLOB" =~ $GLOB_ID_RE ]] || { echo "sstor: '$GLOB' is not a glob ID (like s1t4)" >&2; exit 2; }
+  GLOB_DIR="$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${GLOB}"
+  PICK_ARGS=("$GLOB")
+  [[ -n "$ENV_NAME" ]] && PICK_ARGS+=(--env "$ENV_NAME")
+  # slop work always starts Claude Code, so it runs in the tmux claude window below. For a new
+  # worktree it also does the pick-up, the agent set and the teleport choice there: it reads the
+  # run before picking up, so picking up here first would hide the routine's session from it.
+  # Here we only add a plain git worktree on the glob's branch.
+  $TAKE_OVER && echo "sstor: --take-over is no longer needed: slop work asks in the claude window before stopping an active run" >&2
+  # --look never picks up: nothing about the glob changes.
+  if $LOOK && { $TELEPORT || [[ -n "$ENV_NAME" ]]; }; then
+    echo "sstor: --look opens the glob without picking it up, so it takes no --teleport or --env" >&2
+    exit 2
   fi
-  PICK_UP_ARGS=("$GLOB")
-  $TAKE_OVER && PICK_UP_ARGS+=(--take-over)
-  # After --new the glob already has it, and picking up with the same environment changes nothing.
-  [[ -n "$ENV_NAME" ]] && PICK_UP_ARGS+=(--env "$ENV_NAME")
-  BRANCH=$(cd "$REPO_DIR" && slop_cli pick-up "${PICK_UP_ARGS[@]}") || exit 1
-  # The glob's branch is its ID; anything else must not reach git or the worktree path.
-  if [[ "$BRANCH" != "$GLOB" ]]; then
-    echo "sstor: slop gave the branch '$BRANCH' for $GLOB; expected the glob ID" >&2
-    exit 1
+  if [[ ! -d "$GLOB_DIR" ]]; then
+    if ! git -C "$REPO_DIR" fetch -q origin "$GLOB" 2>/dev/null; then
+      if $LOOK; then
+        echo "sstor: $GLOB has no branch to look at yet (not started, or merged and deleted)" >&2
+        exit 1
+      fi
+      # Not provisioned yet: pick-up waits for the branch.
+      (cd "$REPO_DIR" && slop_cli pick-up "${PICK_ARGS[@]}" >/dev/null) || exit 1
+      git -C "$REPO_DIR" fetch -q origin "$GLOB" || exit 1
+    fi
+    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
+    if git -C "$REPO_DIR" show-ref -q --verify "refs/heads/$GLOB"; then
+      git -C "$REPO_DIR" worktree add -q "$GLOB_DIR" "$GLOB" || exit 1
+    else
+      git -C "$REPO_DIR" worktree add -q -b "$GLOB" "$GLOB_DIR" "origin/$GLOB" || exit 1
+    fi
+    GLOB_WORKTREE_NEW=true
+  else
+    $LOOK || (cd "$GLOB_DIR" && slop_cli pick-up "${PICK_ARGS[@]}" >/dev/null) || exit 1
+    INIT_STRICT=true checkout_init "$GLOB_DIR" || exit 1
   fi
   INSTANCE="$GLOB"
-elif [[ -z "$GLOB" && -n "$REVIEW" ]]; then
-  # The value is typed into the Claude window, so only a glob ID or a commit SHA gets through.
-  GLOB_ID_RE='^s[1-9][0-9]*[ftbh][1-9][0-9]*$'
-  SHA_RE='^[0-9a-fA-F]{7,40}$'
-  if ! [[ "$REVIEW" =~ $GLOB_ID_RE || "$REVIEW" =~ $SHA_RE ]]; then
-    echo "sstor: --review takes a glob ID (like s1t4) or a commit SHA, not '$REVIEW'" >&2
-    exit 1
-  fi
-  INSTANCE="review-${REVIEW}"
 fi
 
 # Records the glob an instance is for (the Claude guard hook reads it) and keeps it out of git.
 record_glob() {
-  local dir="$1" id="$2" common exclude
-  mkdir -p "$dir/.sstor"
-  echo "$id" > "$dir/.sstor/glob"
+  local dir="$1" id="$2" sd common exclude entry
+  sd=$(slop_dir "$dir")
+  mkdir -p "$sd"
+  echo "$id" > "$sd/glob"
   common=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null) || return 0
   [[ "$common" = /* ]] || common="$dir/$common"
   exclude="$common/info/exclude"
   mkdir -p "$(dirname "$exclude")"
-  grep -qxF '/.sstor/glob' "$exclude" 2>/dev/null || echo '/.sstor/glob' >> "$exclude"
+  entry="/$(basename "$sd")/glob"
+  grep -qxF "$entry" "$exclude" 2>/dev/null || echo "$entry" >> "$exclude"
 }
 
-# --glob --resolve: merge the base into the glob's branch in the developer's mergetool.
-if $RESOLVE; then
-  [[ -n "$GLOB" ]] || { echo "Usage: sstor --glob <id> --resolve" >&2; exit 2; }
-  $NEW && { echo "sstor: --resolve works on an existing glob, not with --new" >&2; exit 2; }
-  RESOLVE_ID_RE='^s[1-9][0-9]*[ftbh][1-9][0-9]*$'
-  [[ "$GLOB" =~ $RESOLVE_ID_RE ]] || { echo "sstor: '$GLOB' is not a glob ID (like s1t4)" >&2; exit 2; }
-  RESOLVE_DIR="$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${GLOB}"
-  # The base branch: SSTOR_BASE, else origin's default branch (as --checkpoint works it out).
-  RESOLVE_BASE="${SSTOR_BASE:-}"
-  if [[ -z "$RESOLVE_BASE" ]]; then
-    RESOLVE_BASE=$(git -C "$REPO_DIR" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
-    RESOLVE_BASE="${RESOLVE_BASE#origin/}"
-  fi
-  if [[ -z "$RESOLVE_BASE" ]]; then
-    for b in main master; do
-      if git -C "$REPO_DIR" rev-parse --verify --quiet "refs/remotes/origin/$b" >/dev/null; then RESOLVE_BASE="$b"; break; fi
-    done
-  fi
-  [[ -n "$RESOLVE_BASE" ]] || { echo "sstor: could not work out the base branch; set SSTOR_BASE=<branch>" >&2; exit 1; }
-  if [[ ! -d "$RESOLVE_DIR" ]]; then
-    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
-    git -C "$REPO_DIR" fetch --quiet origin "$GLOB" || { echo "sstor: could not fetch origin/$GLOB" >&2; exit 1; }
-    git -C "$REPO_DIR" worktree add --track -B "$GLOB" "$RESOLVE_DIR" "origin/$GLOB" || exit 1
-    record_glob "$RESOLVE_DIR" "$GLOB"
-  fi
-  exec python3 "$SSTOR_PY/sstor_resolve.py" "$RESOLVE_DIR" "$GLOB" "$RESOLVE_BASE"
-fi
-
-# Stops at once unless the worktree is on the glob's branch and (unless /finalise already ran)
-# Claude is running in the session's claude window; says where the branch is checked out.
-require_instance_ready() {
-  local worktree="$1" session="$2" id="$3"
-  local args=()
-  [[ -n "$FINALISED" ]] && args+=(--finalised "$FINALISED")
-  [[ -d "$worktree" ]] || { echo "sstor: no worktree at $worktree" >&2; return 1; }
-  python3 "$SSTOR_PY/sstor_glob.py" check "$worktree" "$session" "$id" ${args[@]+"${args[@]}"}
-}
-
-# Runs /finalise in the instance's Claude window (unless --finalised), checks its marker and
-# prints the request ID.
-finalise() {
-  local worktree="$1" session="$2"
-  local args=()
-  [[ -n "$FINALISED" ]] && args+=(--finalised "$FINALISED")
-  [[ -d "$worktree" ]] || { echo "sstor: no worktree at $worktree" >&2; return 1; }
-  require_instance_ready "$worktree" "$session" "${session#"${PROJECT}"-}" || return 1
-  python3 "$SSTOR_PY/sstor_glob.py" finalise "$worktree" "$session" ${args[@]+"${args[@]}"}
-}
-
-# Checks sign-in and reachability before the (slow) /finalise handshake.
+# Checks sign-in and reachability before slop finalise.
 slop_signed_in() {
   slop_cli whoami >/dev/null || {
     echo "sstor: slop is unreachable or you are not signed in (sstor login); nothing was finalised" >&2
@@ -548,9 +482,9 @@ slop_signed_in() {
   }
 }
 
-# After a successful /finalise, a failed slop step shouldn't make the user finalise again.
+# After a successful slop finalise, a failed slop step shouldn't make the user finalise again.
 finalised_hint() {
-  echo "sstor: /finalise already ran; once fixed, re-run: sstor -i $INSTANCE $1 --finalised $2" >&2
+  echo "sstor: slop finalise already ran; once fixed, re-run: sstor -i $INSTANCE $1 --finalised done" >&2
 }
 
 # Refuses when the worktree holds work that isn't on origin/<id> (it would be lost on cleanup).
@@ -574,7 +508,7 @@ if $NO_SLOP && ($READY || $CHECKPOINT || $MERGE || $DERGE); then
   exit 1
 fi
 
-# --ready: finalise, then slop ready (push, mark the glob's PR ready for review).
+# --ready: slop finalise, then slop ready (push, mark the glob's PR ready for review).
 if $READY; then
   if [[ -z "$INSTANCE" ]] && [[ "$(pwd)" == *__worktrees/* ]]; then
     INSTANCE="$(basename "$(git rev-parse --show-toplevel)")"; INSTANCE="${INSTANCE#"${PROJECT}"-}"
@@ -583,16 +517,18 @@ if $READY; then
   require_slop
   slop_signed_in || exit 1
   READY_DIR="$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${INSTANCE}"
-  REQUEST=$(finalise "$READY_DIR" "${PROJECT}-${INSTANCE}") || exit 1
+  if [[ -z "$FINALISED" ]]; then
+    (cd "$READY_DIR" && slop_cli finalise "$INSTANCE") || exit 1
+  fi
   if ! (cd "$READY_DIR" && slop_cli ready "$INSTANCE"); then
-    finalised_hint --ready "$REQUEST"
+    finalised_hint --ready
     exit 1
   fi
   exit 0
 fi
 
-# --checkpoint: finalise, slop's merge-and-continue for a super, then bring <base> into the glob
-# branch and push.
+# --checkpoint: slop finalise, slop's merge-and-continue for a super, then bring <base> into the
+# glob branch and push.
 if $CHECKPOINT; then
   if [[ -z "$INSTANCE" ]] && [[ "$(pwd)" == *__worktrees/* ]]; then
     INSTANCE="$(basename "$(git rev-parse --show-toplevel)")"; INSTANCE="${INSTANCE#"${PROJECT}"-}"
@@ -601,16 +537,16 @@ if $CHECKPOINT; then
   require_slop
   slop_signed_in || exit 1
   CP_DIR="$HOME/dev/${PROJECT}__worktrees/${PROJECT}-${INSTANCE}"
-  require_instance_ready "$CP_DIR" "${PROJECT}-${INSTANCE}" "$INSTANCE" || exit 1
   if [[ -n "$(git -C "$CP_DIR" status --porcelain --untracked-files=no)" ]]; then
     echo "sstor: $INSTANCE has uncommitted changes in $CP_DIR; commit them first. Nothing was done" >&2
     exit 1
   fi
-  REQUEST=$(finalise "$CP_DIR" "${PROJECT}-${INSTANCE}") || exit 1
-  # Slop's "merge and continue" for a super (s15f3). Used once the CLI offers it.
+  if [[ -z "$FINALISED" ]]; then
+    (cd "$CP_DIR" && slop_cli finalise "$INSTANCE") || exit 1
+  fi
   if (cd "$CP_DIR" && slop_cli --help 2>&1 | grep -q 'merge-and-continue'); then
     if ! (cd "$CP_DIR" && slop_cli merge-and-continue "$INSTANCE"); then
-      finalised_hint --checkpoint "$REQUEST"
+      finalised_hint --checkpoint
       exit 1
     fi
   else
@@ -633,10 +569,11 @@ if $CHECKPOINT; then
   exit 0
 fi
 
-# Kill server process on the port from .sstor/.url and clean up
+# Kill server process on the port from .slop/.url and clean up
 cleanup_server() {
   local dir="$1"
-  local url_file="$dir/.sstor/.url"
+  local url_file
+  url_file="$(slop_dir "$dir")/.url"
   if [[ -f "$url_file" ]]; then
     local url port
     url=$(cat "$url_file")
@@ -768,17 +705,16 @@ if $MERGE || $DERGE || $DONE; then
         fi
         ;;
       *)
-        require_instance_ready "$WORKTREE_DIR" "$SESSION" "$INSTANCE" || exit 1
         if $DERGE; then require_pushed "$WORKTREE_DIR" "$INSTANCE" || exit 1; fi
-        REQUEST=$(finalise "$WORKTREE_DIR" "$SESSION") || exit 1
-        # /finalise may have committed; that work must reach origin before the merge.
+        if [[ -z "$FINALISED" ]]; then
+          (cd "$WORKTREE_DIR" && slop_cli finalise "$INSTANCE") || exit 1
+        fi
         if $DERGE && ! require_pushed "$WORKTREE_DIR" "$INSTANCE"; then
-          finalised_hint "$MERGE_FLAG" "$REQUEST"
+          finalised_hint "$MERGE_FLAG"
           exit 1
         fi
-        # slop refuses a draft PR or failing checks itself (exit 1, with its message).
         if ! MERGED=$(cd "$WORKTREE_DIR" && slop_cli merge "$INSTANCE" --json); then
-          finalised_hint "$MERGE_FLAG" "$REQUEST"
+          finalised_hint "$MERGE_FLAG"
           exit 1
         fi
         MERGE_STATUS=$(json_field status <<<"$MERGED")
@@ -926,15 +862,11 @@ if [[ -n "$INSTANCE" ]]; then
   WORKTREE_DIR="$HOME/dev/${PROJECT}__worktrees/$SESSION"
 
   if [[ ! -d "$WORKTREE_DIR" ]]; then
-    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
     if [[ -n "$GLOB" ]]; then
-      # The glob's branch is its ID, created by slop on origin.
-      git -C "$REPO_DIR" fetch --quiet origin "$GLOB"
-      git -C "$REPO_DIR" worktree add --track -B "$GLOB" "$WORKTREE_DIR" "origin/$GLOB"
-    else
-      git -C "$REPO_DIR" worktree add "$WORKTREE_DIR" -b "$SESSION"
+      echo "sstor: slop work should have created $WORKTREE_DIR" >&2; exit 1
     fi
-    # Copy certs directory if it exists in the main repo
+    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
+    git -C "$REPO_DIR" worktree add "$WORKTREE_DIR" -b "$SESSION"
     if [[ -d "$REPO_DIR/certs" ]]; then
       cp -r "$REPO_DIR/certs" "$WORKTREE_DIR/certs"
       echo "Copied certs from main repo"
@@ -963,32 +895,32 @@ tmux_go() {
 }
 
 if tmux has-session -t "=$SESSION" 2>/dev/null; then
+  if $TELEPORT; then
+    echo "sstor: $SESSION is already open, so nothing was teleported; in its claude window run: slop work $GLOB --teleport" >&2
+  fi
   tmux_go "$SESSION"
 fi
 
-# Claude is about to (re)launch: install the agent set first, so new agents and commands
-# register. Never while Claude runs in an existing session (handled above). --committed leaves
-# an agent set the checkout has committed alone (newer versions arrive through slop's agent-set
-# glob), so launches don't dirty .claude/; sstor init and --sync still install the latest.
+# For --glob, checkout_init already installed the agent set; just merge personal settings.
+# For other new sessions, run checkout_init (slop init + personal settings).
 if $NO_SLOP; then
   if $NEW_SETUP; then
     python3 "$SSTOR_PY/sstor_init.py" "$SSTOR_DIR/.claude/settings.local.json" "$START_DIR" 2>/dev/null || true
   fi
-elif $NEW_SETUP || [[ -n "$GLOB" ]]; then
-  INIT_STRICT=false
-  [[ -n "$GLOB" ]] && INIT_STRICT=true
+elif [[ -n "$GLOB" ]]; then
+  python3 "$SSTOR_PY/sstor_init.py" "$SSTOR_DIR/.claude/settings.local.json" "$START_DIR" 2>/dev/null || true
+elif $NEW_SETUP; then
   if ! checkout_init "$START_DIR" --committed; then
-    [[ -n "$GLOB" ]] && exit 1
     echo "Continuing without a fresh agent set"
   fi
 fi
 
-# The server window's command. The board's local-run spec (.sstor/local-run.json, written by
+# The server window's command. The board's local-run spec (.slop/local-run.json, written by
 # slop init) wins; --server is an explicit override. Returns with SERVER_CMD set, or empty.
 # sstor does no port handling: the launch script picks its ports and writes the URL for agents
 # and testers to $SLOP_URL_FILE.
 resolve_server_cmd() {
-  local dir="$1" spec build launch board envname glob_json
+  local dir="$1" spec build launch board envname glob_json sd
 
   if [[ -n "$SERVER_CMD" ]]; then
     return 0
@@ -998,23 +930,25 @@ resolve_server_cmd() {
   if [[ -n "$spec" ]]; then
     launch=$(json_field launch <<<"$spec") || return 1
     build=$(json_field build <<<"$spec") || return 1
-    board=$(sed -n 's/^SLOP_BOARD=//p' "$dir/.sstor/sstor.conf" "$REPO_DIR/.sstor/sstor.conf" 2>/dev/null | head -n 1)
+    board=$(sed -n 's/^SLOP_BOARD=//p' "$(slop_conf "$dir")" "$(slop_conf "$REPO_DIR")" 2>/dev/null | head -n 1)
     board="${board%\"}"; board="${board#\"}"
     envname="$ENV_NAME"
     if [[ -z "$envname" && -n "$GLOB" ]]; then
       glob_json=$(slop_cli glob "$GLOB" --json) || return 1
       envname=$(json_field environment <<<"$glob_json") || return 1
     fi
-    mkdir -p "$dir/.sstor"
-    rm -f "$dir/.sstor/.url"   # a stale URL from an earlier run would mislead agents
+    sd=$(slop_dir "$dir")
+    mkdir -p "$sd"
+    rm -f "$sd/.url"   # a stale URL from an earlier run would mislead agents
     SERVER_CMD=$(printf 'export SLOP_GLOB=%q SLOP_ENV=%q SLOP_BOARD=%q SLOP_WORKTREE=%q SLOP_URL_FILE=%q; ' \
-      "$GLOB" "$envname" "$board" "$dir" "$dir/.sstor/.url")
+      "$GLOB" "$envname" "$board" "$dir" "$sd/.url")
     SERVER_CMD+="${build:+$build && }$launch"
     return 0
   fi
 
-  # Deprecated for one release: the server keys in .sstor/sstor.conf.
-  local conf="$REPO_DIR/.sstor/sstor.conf" key val sbuild="" scmd="" pbase="" utpl="" port=""
+  # Deprecated for one release: the server keys in slop.conf.
+  local conf key val sbuild="" scmd="" pbase="" utpl="" port=""
+  conf="$(slop_conf "$REPO_DIR")"
   [[ -f "$conf" ]] || return 0
   while IFS='=' read -r key val; do
     val="${val%\"}" ; val="${val#\"}"
@@ -1026,7 +960,7 @@ resolve_server_cmd() {
     esac
   done < "$conf"
   [[ -n "$scmd" ]] || return 0
-  echo "sstor: SERVER_BUILD/SERVER_CMD/PORT_BASE/SERVER_URL_TEMPLATE in .sstor/sstor.conf are deprecated; use the board's local-run spec (.sstor/local-run.json)" >&2
+  echo "sstor: SERVER_BUILD/SERVER_CMD/PORT_BASE/SERVER_URL_TEMPLATE in slop.conf are deprecated; use the board's local-run spec (.slop/local-run.json)" >&2
   if [[ -n "$pbase" ]]; then
     port="$pbase"
     while lsof -iTCP:"$port" -sTCP:LISTEN -t &>/dev/null; do port=$((port + 1)); done
@@ -1034,28 +968,55 @@ resolve_server_cmd() {
     scmd="${scmd//\{PORT\}/$port}"
   fi
   if [[ -n "$utpl" && -n "$port" ]]; then
-    mkdir -p "$dir/.sstor"
-    echo "${utpl//\{PORT\}/$port}" > "$dir/.sstor/.url"
+    sd=$(slop_dir "$dir")
+    mkdir -p "$sd"
+    echo "${utpl//\{PORT\}/$port}" > "$sd/.url"
   fi
   SERVER_CMD="${sbuild:+$sbuild && }$scmd"
 }
 
 resolve_server_cmd "$START_DIR" || exit 1
 
+# AWS_PROFILE and PL_ENV for the session's environment, when the checkout maps environments to profiles
+# (.slop/aws.conf, see sstor-aws). sstor-aws signs in with aws sso login (in the browser) when the profile's
+# session has expired. A failure only warns: the session opens without them.
+AWS_SESSION_ENV=()
+aws_session_env() {
+  local dir="$1" envname="$ENV_NAME" glob_json profile
+  [[ -f "$dir/.slop/aws.conf" || -f "$dir/.sstor/aws.conf" ]] || return 0
+  if [[ -z "$envname" && -n "$GLOB" ]] && ! $NO_SLOP; then
+    glob_json=$(slop_cli glob "$GLOB" --json 2>/dev/null) || return 0
+    envname=$(json_field environment <<<"$glob_json" 2>/dev/null) || return 0
+  fi
+  [[ -n "$envname" ]] || return 0
+  if ! profile=$(cd "$dir" && "$SSTOR_PY/sstor-aws" --resolve "$envname") \
+    || ! (cd "$dir" && "$SSTOR_PY/sstor-aws" --env "$envname" >/dev/null); then
+    echo "sstor: no AWS session for $envname; in the session run: sstor-aws --env $envname" >&2
+    return 0
+  fi
+  AWS_SESSION_ENV=(-e "AWS_PROFILE=$profile" -e "PL_ENV=$envname")
+}
+aws_session_env "$START_DIR"
+
 WINDOW=1
 
 # Window 1: claude
-tmux new-session -d -s "$SESSION" -c "$START_DIR" -n claude
+tmux new-session -d -s "$SESSION" -c "$START_DIR" -n claude ${AWS_SESSION_ENV[@]+"${AWS_SESSION_ENV[@]}"}
 if $NO_SLOP; then
   tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
-elif [[ -n "$GLOB" && -n "$TELEPORT_SESSION" ]]; then
-  # Carry on the routine's own conversation, told that it is now the person's interactive session.
-  HANDOFF="sstor handoff: $(slop_cli whoami 2>/dev/null || echo 'the developer') picked up $GLOB locally and is carrying on this conversation in its worktree (branch $GLOB). From now on you are their interactive session, not a routine: the routine run ${TELEPORT_RUN:-for this glob} is superseded, so stop using its run ID and don't stop because the glob is picked up or a human implementer is recorded. Asking questions is fine. Start with git pull, in case the cloud session pushed after it was last synced, then say where the work stands and what you'd do next."
-  tmux send-keys -t "$SESSION":$WINDOW "claude --teleport $TELEPORT_SESSION $(printf '%q' "$HANDOFF")" C-m
+elif [[ -n "$GLOB" ]] && $TELEPORT; then
+  # Asked for explicitly: carry on the routine's cloud conversation.
+  tmux send-keys -t "$SESSION":$WINDOW "slop work $GLOB --teleport${ENV_NAME:+ --env $ENV_NAME}" C-m
+elif [[ -n "$GLOB" ]] && $LOOK && $GLOB_WORKTREE_NEW; then
+  # A new worktree to look at: a plain Claude session about the glob, nothing picked up.
+  tmux send-keys -t "$SESSION":$WINDOW "slop work --look $GLOB" C-m
+elif [[ -n "$GLOB" ]] && $GLOB_WORKTREE_NEW; then
+  # A new worktree: slop work picks up and carries on the routine's cloud session when it's yours,
+  # else starts a fresh /run-glob (or the Needs you prompt).
+  tmux send-keys -t "$SESSION":$WINDOW "slop work $GLOB${ENV_NAME:+ --env $ENV_NAME}" C-m
 elif [[ -n "$GLOB" ]]; then
-  tmux send-keys -t "$SESSION":$WINDOW "claude '/run-glob $GLOB'" C-m
-elif [[ -n "$REVIEW" ]]; then
-  tmux send-keys -t "$SESSION":$WINDOW "claude '/run-glob --review $REVIEW'" C-m
+  # A reused worktree may hold work in progress, which slop work refuses: carry on its conversation.
+  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
 else
   tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
 fi

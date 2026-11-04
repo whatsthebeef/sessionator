@@ -10,7 +10,7 @@ before sstor marks the glob ready or merges it.
       glob's branch and (without --finalised) Claude is running in <session>:claude.
 
   finalise <worktree> <session> [--finalised R]
-      sends `/finalise <request>` to <session>:claude and waits for .sstor/.finalised to hold
+      sends `/finalise <request>` to <session>:claude and waits for .slop/.finalised (or .sstor/) to hold
       that request and the current commit; with --finalised R, only checks the marker for R.
       Prints the request ID on stdout (progress goes to stderr).
 """
@@ -74,24 +74,32 @@ def check(worktree: Path, session: str, glob: str, need_claude: bool) -> None:
 def finalise(worktree: Path, session: str, request: str | None) -> str:
     """Runs /finalise in the session (unless Claude already did), checks its marker and returns
     the request ID."""
-    marker = worktree / '.sstor' / '.finalised'
+    # /finalise writes .slop/.finalised, or .sstor/.finalised with agent sets from before the move
+    # (the same file where .sstor is a symlink to .slop).
+    markers = [worktree / '.slop' / '.finalised', worktree / '.sstor' / '.finalised']
+
+    def written() -> Path | None:
+        return next((m for m in markers if m.exists()), None)
+
     head = git(worktree, 'rev-parse', 'HEAD')
     if request is None:
         request = str(uuid.uuid4())
-        marker.unlink(missing_ok=True)
+        for m in markers:
+            m.unlink(missing_ok=True)
         target = f'{session}:claude'
         sent = subprocess.run(['tmux', 'send-keys', '-t', target, f'/finalise {request}', 'C-m'], capture_output=True)
         if sent.returncode != 0:
             fail(f'could not reach the Claude window ({target}); run /finalise there and pass --finalised <id>')
         print(f'sstor: waiting for /finalise {request} in {target}...', file=sys.stderr)
         deadline = time.time() + FINALISE_TIMEOUT_S
-        while not marker.exists():
+        while written() is None:
             if time.time() > deadline:
                 fail('timed out waiting for /finalise; nothing was marked ready or merged')
             time.sleep(3)
         time.sleep(1)
         head = git(worktree, 'rev-parse', 'HEAD')
-    lines = marker.read_text().split() if marker.exists() else []
+    marker = written()
+    lines = marker.read_text().split() if marker else []
     if lines[:2] != [request, head]:
         fail('the finalise marker does not match this request and the current commit; run /finalise again')
     return request

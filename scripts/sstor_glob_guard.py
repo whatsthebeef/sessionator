@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook (Bash): keeps an sstor instance on its own glob.
 
-An instance records its glob in <worktree>/.sstor/glob. This blocks `git checkout`, `git switch`
+An instance records its glob in <worktree>/.slop/glob (.sstor/glob before the move). This blocks `git checkout`, `git switch`
 and `git worktree add` to a branch that is a different glob ID than that file. Where the file is
 absent (routines, plain checkouts) it does nothing.
 
@@ -26,11 +26,13 @@ def recorded_glob(cwd: Path) -> str | None:
     top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=cwd, capture_output=True, text=True)
     if top.returncode != 0:
         return None
-    marker = Path(top.stdout.strip()) / '.sstor' / 'glob'
-    try:
-        return marker.read_text().strip() or None
-    except OSError:
-        return None
+    root = Path(top.stdout.strip())
+    for marker in (root / '.slop' / 'glob', root / '.sstor' / 'glob'):
+        try:
+            return marker.read_text().strip() or None
+        except OSError:
+            continue
+    return None
 
 
 def segments(command: str) -> list[list[str]]:

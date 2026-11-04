@@ -11,6 +11,7 @@ require("config.fzf")
 require("config.dap")
 require("config.supermaven")
 require("config.git-branch-files")
+require("config.review")
 
 ---------- General
 

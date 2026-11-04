@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# sstor-aws [<profile>] [<env>]: set AWS_PROFILE (and PL_ENV) and sign in with aws sso login when needed.
+#
+# Usage:
+#   sstor-aws <profile> [<env>]          with the sstor-aws shell function (.bash_profile): signs in and exports
+#   eval "$(sstor-aws <profile> [<env>])"  without it: prints export lines for eval (a script can't change its caller's shell)
+#   . sstor-aws <profile> [<env>]          the same, sourced: exports straight into the current shell
+#   sstor-aws --env <env>                  the profile for <env> from the checkout's .slop/aws.conf (used by sstor)
+#   sstor-aws --resolve <env>              print only the profile for <env>; no AWS calls (used by sstor)
+#   sstor-aws --list                       print the env -> profile table of the mapping file
+# <env> is optional and defaults to $SLOP_ENV (set in sstor sessions); PL_ENV is exported only when there is one.
+# With no <profile>, it comes from <env> through the checkout's .slop/aws.conf.
+#
+# The mapping file is the nearest .slop/aws.conf (found by walking up from the current directory; .sstor/aws.conf in
+# a checkout that hasn't moved), one `env=profile` per line, `#` comments allowed:
+#   default=<profile>        any environment without its own line
+#   explicit=prod,<env>...   environments that never fall back to default (prod always is)
+#   <env>=<profile>
+# Signs in only when `aws sts get-caller-identity` fails for the profile. Prints the account and role, never credentials.
+
+# Sourced: run as a child (so `exit` and `set -e` can't touch the caller's shell) and eval its exports.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  __sstor_aws_out="$(bash "${BASH_SOURCE[0]}" "$@")" || { unset __sstor_aws_out; return 1; }
+  eval "$__sstor_aws_out"
+  unset __sstor_aws_out
+  return 0
+fi
+
+set -euo pipefail
+
+die() { echo "sstor-aws: $*" >&2; exit 1; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+env_name=""
+profile=""
+mode=export
+positional=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) [[ $# -ge 2 && -n "$2" ]] || die "--profile needs a name"; profile="$2"; shift ;;
+    --env) [[ $# -ge 2 && -n "$2" ]] || die "--env needs a name"; env_name="$2"; shift ;;
+    --resolve) mode=resolve ;;
+    --list) mode=list ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option: $1 (see --help)" ;;
+    *) positional+=("$1") ;;
+  esac
+  shift
+done
+
+# --resolve <env> takes its environment as the argument; otherwise the arguments are <profile> [<env>].
+if [[ "$mode" == resolve ]]; then
+  [[ ${#positional[@]} -le 1 ]] || die "--resolve takes one environment"
+  env_name="${env_name:-${positional[0]:-}}"
+else
+  [[ ${#positional[@]} -le 2 ]] || die "too many arguments: sstor-aws <profile> [<env>]"
+  if [[ ${#positional[@]} -ge 1 ]]; then
+    [[ -z "$profile" ]] || die "pass the profile once: as the first argument or with --profile"
+    profile="${positional[0]}"
+  fi
+  if [[ ${#positional[@]} -eq 2 ]]; then
+    [[ -z "$env_name" ]] || die "pass the environment once: as the second argument or with --env"
+    env_name="${positional[1]}"
+  fi
+fi
+
+# The nearest .slop/aws.conf (or .sstor/aws.conf, in a checkout that hasn't moved) from the current directory
+# upwards (empty when there is none).
+find_conf() {
+  local dir="$PWD"
+  while :; do
+    for f in "$dir/.slop/aws.conf" "$dir/.sstor/aws.conf"; do
+      if [[ -f "$f" ]]; then
+        echo "$f"
+        return 0
+      fi
+    done
+    [[ "$dir" == "/" ]] && return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
+# conf_value <file> <key>: the value of the last `key=value` line, comments and spaces stripped.
+conf_value() {
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' "$1" | sed -n "s/^$2=//p" | tail -n 1
+}
+
+conf="$(find_conf)"
+
+if [[ "$mode" == list ]]; then
+  [[ -n "$conf" ]] || die "no .slop/aws.conf in $PWD or above"
+  echo "$conf:"
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' "$conf" | grep '=' | sed 's/=/ -> /'
+  exit 0
+fi
+
+env_name="${env_name:-${SLOP_ENV:-}}"
+if [[ -z "$profile" || "$mode" == resolve ]]; then
+  [[ -n "$env_name" ]] || { usage; die "no profile: pass one (sstor-aws <profile> [<env>]), or an environment with --env"; }
+fi
+[[ -z "$env_name" || "$env_name" =~ ^[A-Za-z0-9_-]+$ ]] || die "that doesn't look like an environment name: $env_name"
+
+if [[ -z "$profile" ]]; then
+  [[ -n "$conf" ]] || die "no profile for $env_name: pass --profile, or add '$env_name=<profile>' to .slop/aws.conf"
+  profile="$(conf_value "$conf" "$env_name")"
+  if [[ -z "$profile" ]]; then
+    explicit=",prod,$(conf_value "$conf" explicit),"
+    if [[ "$explicit" == *",$env_name,"* ]]; then
+      die "$env_name needs its own line in $conf ('$env_name=<profile>') or --profile; it never uses default"
+    fi
+    profile="$(conf_value "$conf" default)"
+  fi
+  [[ -n "$profile" ]] || die "no profile for $env_name in $conf: add '$env_name=<profile>' or 'default=<profile>'"
+fi
+
+if [[ "$mode" == resolve ]]; then
+  echo "$profile"
+  exit 0
+fi
+
+command -v aws >/dev/null || die "the aws CLI is not installed"
+aws configure list-profiles 2>/dev/null | grep -qx "$profile" || die "no AWS profile '$profile' in your AWS config"
+
+if ! arn="$(aws sts get-caller-identity --profile "$profile" --query Arn --output text 2>/dev/null)"; then
+  echo "sstor-aws: signing in to $profile..." >&2
+  aws sso login --profile "$profile" >&2
+  arn="$(aws sts get-caller-identity --profile "$profile" --query Arn --output text 2>/dev/null)" \
+    || die "still no valid session for $profile after aws sso login"
+fi
+
+if [[ -n "$env_name" ]]; then
+  echo "sstor-aws: PL_ENV=$env_name AWS_PROFILE=$profile ($arn)" >&2
+  printf 'export AWS_PROFILE=%q PL_ENV=%q\n' "$profile" "$env_name"
+else
+  echo "sstor-aws: AWS_PROFILE=$profile ($arn)" >&2
+  printf 'export AWS_PROFILE=%q\n' "$profile"
+fi
+# Straight to a terminal nothing is exported: say how to apply it.
+[[ -t 1 ]] && echo "sstor-aws: not applied to this shell; load the sstor-aws function (.bash_profile) or use eval \"\$(sstor-aws ...)\"" >&2
+exit 0
