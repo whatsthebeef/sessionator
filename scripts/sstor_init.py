@@ -13,7 +13,11 @@ Personal settings never come from slop: they live in sessionator's own
 It also installs the glob guard (sstor_glob_guard.py) as a PreToolUse hook on Bash, keeping an
 instance on its own glob; the hook does nothing where .slop/glob (or .sstor/glob) is absent.
 
-The merge is skipped when the source is missing or is the target itself. The target is written atomically and
+In a worktree, the main checkout's own .claude/settings.local.json (the project's settings) is merged
+first, by the same rules, so each project's sandbox exclusions and permissions reach its worktrees without
+being shared with other projects. Its scalars win over the personal ones.
+
+A merge is skipped when its source is missing or is the target itself. The target is written atomically and
 kept out of git through the repo's untracked info/exclude (never a tracked .gitignore).
 
 Usage: sstor_init.py <source settings.local.json> <checkout>
@@ -150,6 +154,23 @@ def ensure_ignored(root: Path) -> None:
     exclude.write_text(text + ('' if text.endswith('\n') or not text else '\n') + f'/{TARGET}\n')
 
 
+def main_checkout_settings(root: Path) -> Path | None:
+    """The main checkout's settings.local.json when root is a git worktree, else None."""
+    common = subprocess.run(
+        ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=root, capture_output=True, text=True
+    )
+    if common.returncode != 0:
+        return None
+    git_dir = Path(common.stdout.strip())
+    if git_dir.name != '.git':  # a bare repository has no main checkout
+        return None
+    return git_dir.parent / TARGET
+
+
+def is_target(source: Path, target: Path) -> bool:
+    return target.exists() and os.path.samefile(source, target)
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -158,8 +179,11 @@ def main() -> None:
     target_path = root / TARGET
     current = read_json(target_path) if target_path.exists() else {}
     merged = current
-    if source_path.is_file() and not (target_path.exists() and os.path.samefile(source_path, target_path)):
-        merged = merge_local(current, read_json(source_path))
+    project_path = main_checkout_settings(root)
+    if project_path is not None and project_path.is_file() and not is_target(project_path, target_path):
+        merged = merge_local(merged, read_json(project_path))
+    if source_path.is_file() and not is_target(source_path, target_path):
+        merged = merge_local(merged, read_json(source_path))
     merged = install_guard(merged)
     if merged != current or not target_path.exists():
         write_atomically(target_path, json.dumps(merged, indent=2) + '\n')
