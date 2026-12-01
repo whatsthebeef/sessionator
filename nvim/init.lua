@@ -87,6 +87,10 @@ vim.cmd [[
   hi x143_DarkKhaki ctermfg=143
   hi x208_DarkOrange ctermfg=208
   colorscheme grb256
+  hi DiffAdd    ctermbg=236 ctermfg=108 cterm=NONE
+  hi DiffChange ctermbg=236 ctermfg=NONE cterm=NONE
+  hi DiffDelete ctermbg=NONE ctermfg=240 cterm=NONE
+  hi DiffText   ctermbg=237 ctermfg=180 cterm=NONE
   hi StatusLineNC ctermbg=242
   hi Cursor ctermfg=124
   hi jsVariable ctermfg=18
@@ -98,7 +102,7 @@ vim.cmd [[
   hi Special ctermfg=22
   hi Number ctermfg=124
   hi Variables ctermfg=18
-  hi String ctermfg=18
+  hi String ctermfg=111
   hi Constant ctermfg=208
   hi Identifier ctermfg=208
   hi Todo ctermfg=16 ctermbg=160

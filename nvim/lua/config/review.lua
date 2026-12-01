@@ -1,12 +1,12 @@
 -- Reviewing a glob's branch: all its changes (diffview) and its PR (octo). Keys under ,o
 
--- The remote's default branch (origin/main or origin/master)
+-- The remote's default branch (origin/main)
 local function base_ref()
   local head = vim.fn.systemlist({ "git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD" })[1]
   if vim.v.shell_error == 0 and head ~= nil and head ~= "" then
     return head
   end
-  for _, ref in ipairs({ "origin/main", "origin/master" }) do
+  for _, ref in ipairs({ "origin/main" }) do
     vim.fn.system({ "git", "rev-parse", "--verify", "--quiet", ref })
     if vim.v.shell_error == 0 then
       return ref
@@ -51,14 +51,220 @@ vim.api.nvim_create_user_command("ReviewFile", function()
   vim.cmd("DiffviewFileHistory --range=" .. base_ref() .. "..HEAD %")
 end, {})
 
--- The current branch's PR
+-- Generations: each reopen of a glob gets a new PR with the same head (the glob's ID). GitHub keeps every
+-- PR's commits at refs/pull/<n>/head after the branch is gone; they're fetched to refs/look/<id>/<n>.
+-- The worktree stays on the latest head (the live branch, or the latest PR's head when merged), so the
+-- files on disk are always the whole glob as it is now while ,og shows one PR's changes as they were.
+
+local function toplevel()
+  return vim.fn.systemlist({ "git", "rev-parse", "--show-toplevel" })[1]
+end
+
+-- The glob this worktree is for: sstor records it in .slop/glob; else the branch or worktree name
+local function glob_id()
+  local root = toplevel()
+  for _, dir in ipairs({ ".slop", ".sstor" }) do
+    local ok, lines = pcall(vim.fn.readfile, root .. "/" .. dir .. "/glob")
+    if ok and lines[1] ~= nil and lines[1] ~= "" then
+      return lines[1]
+    end
+  end
+  local branch = vim.fn.systemlist({ "git", "branch", "--show-current" })[1] or ""
+  return branch:match("^(s%d+[ftbh]%d+)$") or root:match("%-(s%d+[ftbh]%d+)$")
+end
+
+-- The PR picked with ,og: { number, ref, base } (base: where its branch last took in the base branch)
+local picked = nil
+
+local function fetch_pr(id, number)
+  local ref = "refs/look/" .. id .. "/" .. number
+  vim.fn.system({ "git", "fetch", "-q", "origin", "+refs/pull/" .. number .. "/head:" .. ref })
+  if vim.v.shell_error ~= 0 then
+    vim.notify("Could not fetch PR #" .. number, vim.log.levels.ERROR)
+    return nil
+  end
+  local base = vim.fn.systemlist({ "git", "merge-base", base_ref(), ref })[1]
+  if vim.v.shell_error ~= 0 or base == nil or base == "" then
+    vim.notify("No merge base for PR #" .. number, vim.log.levels.ERROR)
+    return nil
+  end
+  return { number = number, ref = ref, base = base }
+end
+
+-- The glob's PRs, newest first
+local function glob_prs(id)
+  local out = vim.fn.system({ "gh", "pr", "list", "--head", id, "--state", "all", "--limit", "100",
+    "--json", "number,state,title,mergedAt" })
+  if vim.v.shell_error ~= 0 then
+    vim.notify("gh pr list failed: " .. out, vim.log.levels.ERROR)
+    return nil
+  end
+  local prs = vim.json.decode(out)
+  table.sort(prs, function(a, b) return a.number > b.number end)
+  return prs
+end
+
+-- Pick one of the glob's PRs, then call done(pr) with it fetched
+local function pick_pr(done)
+  local id = glob_id()
+  if id == nil then
+    vim.notify("Not a glob's worktree", vim.log.levels.ERROR)
+    return
+  end
+  local prs = glob_prs(id)
+  if prs == nil then return end
+  if #prs == 0 then
+    vim.notify(id .. " has no PRs", vim.log.levels.WARN)
+    return
+  end
+  vim.ui.select(prs, {
+    prompt = id .. " PRs (newest first)",
+    format_item = function(pr)
+      local when = type(pr.mergedAt) == "string" and (" " .. pr.mergedAt:sub(1, 10)) or ""
+      return "#" .. pr.number .. " " .. pr.state:lower() .. when .. "  " .. pr.title
+    end,
+  }, function(pr)
+    if pr == nil then return end
+    local fetched = fetch_pr(id, tostring(pr.number))
+    if fetched then
+      picked = fetched
+      done(fetched)
+    end
+  end)
+end
+
+-- One PR's changes, as they were (both sides are commits, not the working tree)
+vim.api.nvim_create_user_command("ReviewGlobPR", function()
+  pick_pr(function(pr)
+    vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
+  end)
+end, {})
+
+-- The picked PR's commits, one at a time (picks one first if none is picked)
+vim.api.nvim_create_user_command("ReviewGlobPRCommits", function()
+  local open = function(pr) vim.cmd("DiffviewFileHistory --range=" .. pr.base .. ".." .. pr.ref) end
+  if picked then open(picked) else pick_pr(open) end
+end, {})
+
+-- The repo path of the file you're on: diffview's current entry, else the buffer's file (root: the repo's top level)
+local function current_path(root)
+  local ok, lib = pcall(require, "diffview.lib")
+  local view = ok and lib.get_current_view() or nil
+  local file = view and view.infer_cur_file and view:infer_cur_file() or nil
+  if file then return file.path end
+  if vim.bo.buftype ~= "" then return nil end
+  local full = vim.fn.expand("%:p")
+  root = (root or toplevel()) .. "/"
+  return full:sub(1, #root) == root and full:sub(#root + 1) or nil
+end
+
+-- What later generations did to the current file since the picked PR: its head vs the working tree.
+-- For a merged PR this also has other globs' changes to the file from the base branch in between.
+vim.api.nvim_create_user_command("ReviewSince", function()
+  if picked == nil then
+    vim.notify("Pick a PR with ,og first", vim.log.levels.WARN)
+    return
+  end
+  local path = current_path()
+  if path == nil or path == "" then
+    vim.notify("No file to compare", vim.log.levels.WARN)
+    return
+  end
+  vim.cmd("DiffviewOpen " .. picked.ref .. " -- " .. vim.fn.fnameescape(path))
+end, {})
+
+-- Every merged generation at a glance: the glob's squash commits on the base branch
+vim.api.nvim_create_user_command("ReviewGenerations", function()
+  local id = glob_id()
+  if id == nil then
+    vim.notify("Not a glob's worktree", vim.log.levels.ERROR)
+    return
+  end
+  vim.cmd("DiffviewFileHistory --range=" .. base_ref() .. " --grep=^" .. id .. ":")
+end, {})
+
+-- The PR picked with ,og; else the current branch's PR; else the glob's latest PR
 vim.api.nvim_create_user_command("ReviewPR", function()
-  local number = vim.fn.systemlist({ "gh", "pr", "view", "--json", "number", "-q", ".number" })[1]
-  if vim.v.shell_error ~= 0 or number == nil or number == "" then
+  local number = picked and picked.number or nil
+  if number == nil then
+    number = vim.fn.systemlist({ "gh", "pr", "view", "--json", "number", "-q", ".number" })[1]
+    if vim.v.shell_error ~= 0 or number == "" then number = nil end
+  end
+  if number == nil then
+    local id = glob_id()
+    local prs = id and glob_prs(id) or nil
+    number = prs and prs[1] and tostring(prs[1].number) or nil
+  end
+  if number == nil then
     vim.notify("No PR for this branch", vim.log.levels.ERROR)
     return
   end
   vim.cmd("Octo pr edit " .. number)
+end, {})
+
+-- A bottom pane showing the current file at the glob's latest PR head; it follows the file you're on
+local track = { win = nil, buf = nil, ref = nil, root = nil, path = nil }
+local track_group = "ReviewTrack"
+
+-- The newest fetched PR head (refs/look/<id>/<n>), else HEAD
+local function latest_pr_ref()
+  local id = glob_id()
+  local best, ref = -1, nil
+  if id then
+    for _, r in ipairs(vim.fn.systemlist({ "git", "for-each-ref", "--format=%(refname)", "refs/look/" .. id .. "/" })) do
+      local n = tonumber(r:match("/(%d+)$"))
+      if n and n > best then best, ref = n, r end
+    end
+  end
+  return ref or "HEAD"
+end
+
+local function refresh_track()
+  if not (track.win and vim.api.nvim_win_is_valid(track.win)) then return end
+  if vim.api.nvim_get_current_win() == track.win then return end
+  local path = current_path(track.root)
+  if path == nil or path == track.path then return end
+  track.path = path
+  local lines = vim.fn.systemlist({ "git", "-C", track.root, "show", track.ref .. ":" .. path })
+  if vim.v.shell_error ~= 0 then lines = { "(" .. path .. " is not in " .. track.ref .. ")" } end
+  vim.bo[track.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(track.buf, 0, -1, false, lines)
+  vim.bo[track.buf].modifiable = false
+  vim.bo[track.buf].filetype = vim.filetype.match({ filename = path }) or ""
+  vim.wo[track.win].winbar = (track.ref:gsub("^refs/look/[^/]+/", "PR #")) .. "  " .. path
+end
+
+local function close_track()
+  pcall(vim.api.nvim_del_augroup_by_name, track_group)
+  if track.win and vim.api.nvim_win_is_valid(track.win) then
+    vim.api.nvim_win_close(track.win, true)
+  end
+  track.win, track.buf = nil, nil
+end
+
+vim.api.nvim_create_user_command("ReviewTrack", function()
+  if track.win and vim.api.nvim_win_is_valid(track.win) then
+    close_track()
+    return
+  end
+  track.root, track.ref, track.path = toplevel(), latest_pr_ref(), nil
+  local from = vim.api.nvim_get_current_win()
+  vim.cmd("botright new")
+  track.win, track.buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  vim.bo.buftype, vim.bo.bufhidden, vim.bo.swapfile = "nofile", "wipe", false
+  vim.api.nvim_set_current_win(from)
+  -- the autocmds live only while the pane is open; closing it any way (,ot, :q) removes them
+  local group = vim.api.nvim_create_augroup(track_group, { clear = true })
+  vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "CursorMoved" }, {
+    group = group,
+    callback = function() vim.schedule(refresh_track) end,
+  })
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = group,
+    pattern = tostring(track.win),
+    callback = function() vim.schedule(close_track) end,
+  })
+  refresh_track()
 end, {})
 
 local map = vim.keymap.set
@@ -66,7 +272,12 @@ map('n', ',oo', ':ReviewChanges<CR>', { desc = 'Review: all branch changes vs ba
 map('n', ',oh', ':ReviewCommits<CR>', { desc = 'Review: branch commits' })
 map('n', ',of', ':ReviewFile<CR>', { desc = 'Review: branch commits to this file' })
 map('n', ',oq', ':DiffviewClose<CR>', { desc = 'Review: close diff view' })
-map('n', ',op', ':ReviewPR<CR>', { desc = 'PR: comments, reviews and approvals' })
+map('n', ',op', ':ReviewPR<CR>', { desc = 'PR: comments, reviews and approvals (the ,og pick, else the branch\'s)' })
+map('n', ',og', ':ReviewGlobPR<CR>', { desc = 'Review: pick one of the glob\'s PRs (any generation) and show its changes' })
+map('n', ',oH', ':ReviewGlobPRCommits<CR>', { desc = 'Review: the picked PR\'s commits' })
+map('n', ',ol', ':ReviewSince<CR>', { desc = 'Review: this file from the picked PR to the latest' })
+map('n', ',oG', ':ReviewGenerations<CR>', { desc = 'Review: the glob\'s squash commits on the base branch' })
+map('n', ',ot', ':ReviewTrack<CR>', { desc = 'Review: bottom pane with this file at the latest PR head (toggle)' })
 -- Comments in review mode stay pending (only you see them) until ,os submits them
 map('n', ',or', ':Octo review<CR>', { desc = 'PR: start or resume a review' })
 map('n', ',oc', ':Octo review comments<CR>', { desc = 'PR: pending review comments' })

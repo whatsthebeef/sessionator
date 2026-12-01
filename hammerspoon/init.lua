@@ -1,7 +1,7 @@
 -- ==================== Base ====================
 
 -- Enable IPC CLI (hs command)
-require("hs.ipc")
+pcall(require, "hs.ipc")
 
 -- Reload
 hs.hotkey.bind({"alt", "shift"}, "R", function() hs.reload() end)
@@ -85,7 +85,7 @@ local function focusApp(idOrName)
   else
     hs.application.launchOrFocus(idOrName)
   end
-  withFocusedWindow(function(w) snap(w, snap(w, UNITS.full)) end)-- ensure frontmost window is movable
+  withFocusedWindow(function(w) snap(w, UNITS.full) end)
 end
 
 local function focusChrome()
@@ -98,7 +98,7 @@ end
 
 -- Alt+B/T/D/W/S/G -> focus apps (same letters you used before)
 hs.hotkey.bind({"alt"}, "B", function() focusChrome() end)
-hs.hotkey.bind({"alt"}, "T", function() focusApp("com.apple.Terminal") end)
+hs.hotkey.bind({"alt"}, "T", function() focusApp("com.googlecode.iterm2") end)
 hs.hotkey.bind({"alt"}, "D", function() focusApp("com.google.Chrome.app.jojdhmlcnakilabhnnmaclkdocikbjed") end)
 hs.hotkey.bind({"alt"}, "W", function() focusApp("net.whatsapp.WhatsApp") end)
 hs.hotkey.bind({"alt"}, "S", function() focusApp("com.tinyspeck.slackmacgap") end)

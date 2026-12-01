@@ -197,7 +197,9 @@ Slop globs (through the slop CLI; board from SLOP_BOARD in .slop/slop.conf):
   --look <id>             Open a glob to look at it, in the same worktree and session as --glob,
                           without picking it up: its run, implementer and status stay as they
                           are. A new worktree runs slop work --look (a plain Claude session to ask
-                          about the glob, no /run-glob); a reused one continues its conversation
+                          about the glob, no /run-glob); a reused one continues its conversation.
+                          A merged glob whose branch is gone opens detached on its latest PR's
+                          head (refs/pull/<n>/head); in nvim ,og picks any generation's PR
   --take-over             Ignored: slop work asks in the claude window before stopping an active run
   --teleport              With --glob: insist on carrying on the glob's routine session (claude
                           --teleport), even when it isn't your routine or the checkout has a
@@ -411,10 +413,34 @@ if $NEW; then
   GLOB="$ID"
 fi
 
+# Fetches each of a glob's PRs (one per generation, all with the glob's ID as head) from
+# refs/pull/<n>/head into refs/look/<id>/<n>, which outlive the branch. Prints the latest PR's number,
+# or nothing when the glob has no PR.
+fetch_glob_prs() {
+  local dir="$1" id="$2" numbers n refspecs=()
+  numbers=$(cd "$dir" && gh pr list --head "$id" --state all --limit 100 --json number -q '.[].number') || {
+    echo "sstor: could not list $id's PRs (gh pr list)" >&2
+    return 1
+  }
+  for n in $numbers; do refspecs+=("+refs/pull/$n/head:refs/look/$id/$n"); done
+  [[ ${#refspecs[@]} -gt 0 ]] || return 0
+  git -C "$dir" fetch -q origin "${refspecs[@]}" || { echo "sstor: could not fetch $id's PR heads" >&2; return 1; }
+  sort -n <<<"$numbers" | tail -1
+}
+
+# Removes the refs fetch_glob_prs (or nvim's ,og) kept for a glob.
+delete_look_refs() {
+  local dir="$1" id="$2" ref
+  for ref in $(git -C "$dir" for-each-ref --format='%(refname)' "refs/look/$id/"); do
+    git -C "$dir" update-ref -d "$ref"
+  done
+}
+
 # --glob: every glob has its own worktree. slop work picks it up, adds the worktree on the glob's
 # branch and installs the agent set; a worktree that already exists is reused (slop pick-up and
 # slop init in it), since adding it again would fail.
 GLOB_WORKTREE_NEW=false
+LOOK_DETACHED=false
 if [[ -n "$GLOB" ]] && $NO_SLOP; then
   echo "sstor: --glob requires slop (remove --no-slop or configure SLOP_BOARD in .slop/slop.conf)" >&2
   exit 1
@@ -437,17 +463,27 @@ if [[ -n "$GLOB" ]]; then
     exit 2
   fi
   if [[ ! -d "$GLOB_DIR" ]]; then
+    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
     if ! git -C "$REPO_DIR" fetch -q origin "$GLOB" 2>/dev/null; then
       if $LOOK; then
-        echo "sstor: $GLOB has no branch to look at yet (not started, or merged and deleted)" >&2
-        exit 1
+        # Merged and its branch deleted: GitHub keeps every PR's commits at refs/pull/<n>/head, so
+        # look at the latest generation's PR head (detached). nvim's ,og picks any generation's PR.
+        LATEST_PR=$(fetch_glob_prs "$REPO_DIR" "$GLOB") || exit 1
+        if [[ -z "$LATEST_PR" ]]; then
+          echo "sstor: $GLOB has no branch or PR to look at yet (not started)" >&2
+          exit 1
+        fi
+        git -C "$REPO_DIR" worktree add -q --detach "$GLOB_DIR" "refs/look/$GLOB/$LATEST_PR" || exit 1
+        LOOK_DETACHED=true
+      else
+        # Not provisioned yet: pick-up waits for the branch.
+        (cd "$REPO_DIR" && slop_cli pick-up "${PICK_ARGS[@]}" >/dev/null) || exit 1
+        git -C "$REPO_DIR" fetch -q origin "$GLOB" || exit 1
       fi
-      # Not provisioned yet: pick-up waits for the branch.
-      (cd "$REPO_DIR" && slop_cli pick-up "${PICK_ARGS[@]}" >/dev/null) || exit 1
-      git -C "$REPO_DIR" fetch -q origin "$GLOB" || exit 1
     fi
-    mkdir -p "$HOME/dev/${PROJECT}__worktrees"
-    if git -C "$REPO_DIR" show-ref -q --verify "refs/heads/$GLOB"; then
+    if $LOOK_DETACHED; then
+      INIT_STRICT=true checkout_init "$GLOB_DIR" || exit 1
+    elif git -C "$REPO_DIR" show-ref -q --verify "refs/heads/$GLOB"; then
       git -C "$REPO_DIR" worktree add -q "$GLOB_DIR" "$GLOB" || exit 1
     else
       git -C "$REPO_DIR" worktree add -q -b "$GLOB" "$GLOB_DIR" "origin/$GLOB" || exit 1
@@ -796,6 +832,7 @@ if $MERGE || $DERGE || $DONE; then
       git -C "$REPO_DIR" branch -D "$INSTANCE"
       echo "Deleted branch: $INSTANCE"
     fi
+    delete_look_refs "$REPO_DIR" "$INSTANCE"
     git -C "$REPO_DIR" fetch --prune --quiet origin || true
     if $KILL_SESSION; then
       echo "Killed session: $SESSION"
@@ -835,6 +872,7 @@ if $DELETE; then
       echo "Deleted branch: $b"
     fi
   done
+  delete_look_refs "$REPO_DIR" "$INSTANCE"
 
   # Kill tmux session if it exists
   if tmux has-session -t "$SESSION" 2>/dev/null; then
@@ -1007,6 +1045,10 @@ if $NO_SLOP; then
 elif [[ -n "$GLOB" ]] && $TELEPORT; then
   # Asked for explicitly: carry on the routine's cloud conversation.
   tmux send-keys -t "$SESSION":$WINDOW "slop work $GLOB --teleport${ENV_NAME:+ --env $ENV_NAME}" C-m
+elif [[ -n "$GLOB" ]] && $LOOK_DETACHED; then
+  # A merged glob (slop work --look refuses those): a plain Claude session about it on its latest PR head.
+  # Plain double quotes, so the typed command stays readable: keep $, `, ", \ and ! out of the prompt.
+  tmux send-keys -t "$SESSION":$WINDOW "claude \"You're helping review $GLOB. It is merged and its branch is gone, so this worktree is its latest PR's head, detached; earlier generations' PR heads are at refs/look/$GLOB/<pr>. Read it with get_glob and get_context, then answer questions. This is a side session: change nothing.\"" C-m
 elif [[ -n "$GLOB" ]] && $LOOK && $GLOB_WORKTREE_NEW; then
   # A new worktree to look at: a plain Claude session about the glob, nothing picked up.
   tmux send-keys -t "$SESSION":$WINDOW "slop work --look $GLOB" C-m
