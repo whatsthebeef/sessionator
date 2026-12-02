@@ -157,9 +157,10 @@ local function show_pr(cache, index)
       vim.schedule(function() vim.cmd("ReviewTrackOpen") end)
     end,
   })
-  vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
+  -- which PR this is goes in the pane's winbar, not a message (a long one stops on "Press ENTER" at startup)
   local info = cache.list[index]
-  vim.notify(string.format("PR #%d (%d of %d, %s): %s", info.number, index, #cache.list, info.state:lower(), info.title))
+  pr.label = string.format("PR #%d (%d of %d, %s)", info.number, index, #cache.list, info.state:lower())
+  vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
 end
 
 -- ,og: the glob's oldest PR (the PRs are listed again); with a number, that PR. ! says nothing when there
@@ -328,7 +329,10 @@ local function refresh_track()
     vim.bo[track.buf].modifiable = false
     -- with the buffer: some extensions (.ts: TypeScript or Qt XML) are told apart by their contents
     vim.bo[track.buf].filetype = vim.filetype.match({ filename = path, buf = track.buf }) or ""
-    vim.wo[track.win].winbar = (track.ref:gsub("^refs/look/[^/]+/", "PR #")) .. "  " .. path
+    -- in the ,og diffview: which PR is above, then what the pane shows
+    local above = in_diffview and picked and picked.label
+      and picked.view == require("diffview.lib").get_current_view() and (picked.label .. " above · below: ") or ""
+    vim.wo[track.win].winbar = above .. (track.ref:gsub("^refs/look/[^/]+/", "PR #")) .. "  " .. path
     changed = true
   end
   if not vim.wo[track.win].diff then
