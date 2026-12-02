@@ -8,6 +8,12 @@ return {
         default = { layout = "diff2_vertical" },
         file_history = { layout = "diff2_vertical" },
       },
+      keymaps = {
+        file_panel = {
+          { "n", "<C-f>", false },
+          { "n", "<C-b>", false },
+        },
+      },
       hooks = {
         diff_buf_read = function()
           vim.wo.wrap = false
