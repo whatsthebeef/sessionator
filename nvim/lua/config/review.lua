@@ -126,6 +126,8 @@ local function pick_pr(done)
   }, function(pr)
     if pr == nil then return end
     local fetched = fetch_pr(id, tostring(pr.number))
+    -- the newest PR too, for the ,ot pane (refs/look/<id>/<newest>)
+    if fetched and prs[1].number ~= pr.number then fetch_pr(id, tostring(prs[1].number)) end
     if fetched then
       picked = fetched
       done(fetched)
@@ -133,9 +135,15 @@ local function pick_pr(done)
   end)
 end
 
--- One PR's changes, as they were (both sides are commits, not the working tree)
+-- One PR's changes, as they were (both sides are commits, not the working tree), with the ,ot pane below
 vim.api.nvim_create_user_command("ReviewGlobPR", function()
   pick_pr(function(pr)
+    -- open the pane once diffview's tab and windows exist
+    vim.api.nvim_create_autocmd("User", {
+      pattern = "DiffviewViewOpened",
+      once = true,
+      callback = function() vim.schedule(function() vim.cmd("ReviewTrackOpen") end) end,
+    })
     vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
   end)
 end, {})
@@ -202,8 +210,10 @@ vim.api.nvim_create_user_command("ReviewPR", function()
   vim.cmd("Octo pr edit " .. number)
 end, {})
 
--- A bottom pane showing the current file at the glob's latest PR head; it follows the file you're on
-local track = { win = nil, buf = nil, ref = nil, root = nil, path = nil }
+-- A bottom pane showing the current file at the glob's latest PR head. It follows the file you're on and
+-- joins the diff, so it scrolls with the other windows and colours what differs. In diffview it joins
+-- diffview's two windows (a 3-way diff); elsewhere it diffs against the one file window you're in.
+local track = { win = nil, buf = nil, ref = nil, root = nil, path = nil, diffed = nil }
 local track_group = "ReviewTrack"
 
 -- The newest fetched PR head (refs/look/<id>/<n>), else HEAD
@@ -219,44 +229,91 @@ local function latest_pr_ref()
   return ref or "HEAD"
 end
 
+-- The file on screen and whether it's in diffview: diffview's open file (not the one under the panel's
+-- cursor, so the pane matches the diff), else the buffer's file
+local function shown_path()
+  local ok, lib = pcall(require, "diffview.lib")
+  local view = ok and lib.get_current_view() or nil
+  if view then
+    local panel = view.panel
+    local file = panel and (panel.cur_file or (panel.cur_item and panel.cur_item[2])) or nil
+    return file and file.path or nil, true
+  end
+  return current_path(track.root), false
+end
+
+-- Outside diffview: diff the pane against win only, taking the previous file window out of the diff
+local function diff_with(win)
+  if track.diffed == win then return end
+  if track.diffed and vim.api.nvim_win_is_valid(track.diffed) then
+    vim.api.nvim_win_call(track.diffed, function() vim.cmd("diffoff") end)
+  end
+  track.diffed = win
+end
+
 local function refresh_track()
   if not (track.win and vim.api.nvim_win_is_valid(track.win)) then return end
-  if vim.api.nvim_get_current_win() == track.win then return end
-  local path = current_path(track.root)
-  if path == nil or path == track.path then return end
-  track.path = path
-  local lines = vim.fn.systemlist({ "git", "-C", track.root, "show", track.ref .. ":" .. path })
-  if vim.v.shell_error ~= 0 then lines = { "(" .. path .. " is not in " .. track.ref .. ")" } end
-  vim.bo[track.buf].modifiable = true
-  vim.api.nvim_buf_set_lines(track.buf, 0, -1, false, lines)
-  vim.bo[track.buf].modifiable = false
-  vim.bo[track.buf].filetype = vim.filetype.match({ filename = path }) or ""
-  vim.wo[track.win].winbar = (track.ref:gsub("^refs/look/[^/]+/", "PR #")) .. "  " .. path
+  local cur = vim.api.nvim_get_current_win()
+  if cur == track.win or vim.api.nvim_win_get_tabpage(track.win) ~= vim.api.nvim_get_current_tabpage() then return end
+  local path, in_diffview = shown_path()
+  if path == nil then return end
+  local changed = false
+  if not in_diffview then
+    if vim.api.nvim_win_get_config(cur).relative ~= "" then return end
+    if track.diffed ~= cur then changed = true end
+    diff_with(cur)
+    if not vim.wo[cur].diff then
+      vim.api.nvim_win_call(cur, function() vim.cmd("diffthis") end)
+      changed = true
+    end
+  end
+  if path ~= track.path then
+    track.path = path
+    local lines = vim.fn.systemlist({ "git", "-C", track.root, "show", track.ref .. ":" .. path })
+    if vim.v.shell_error ~= 0 then lines = { "(" .. path .. " is not in " .. track.ref .. ")" } end
+    vim.bo[track.buf].modifiable = true
+    vim.api.nvim_buf_set_lines(track.buf, 0, -1, false, lines)
+    vim.bo[track.buf].modifiable = false
+    -- with the buffer: some extensions (.ts: TypeScript or Qt XML) are told apart by their contents
+    vim.bo[track.buf].filetype = vim.filetype.match({ filename = path, buf = track.buf }) or ""
+    vim.wo[track.win].winbar = (track.ref:gsub("^refs/look/[^/]+/", "PR #")) .. "  " .. path
+    changed = true
+  end
+  if not vim.wo[track.win].diff then
+    vim.api.nvim_win_call(track.win, function() vim.cmd("diffthis") end)
+    changed = true
+  end
+  if changed then vim.cmd("diffupdate") end
 end
 
 local function close_track()
   pcall(vim.api.nvim_del_augroup_by_name, track_group)
+  diff_with(nil)
   if track.win and vim.api.nvim_win_is_valid(track.win) then
     vim.api.nvim_win_close(track.win, true)
   end
   track.win, track.buf = nil, nil
 end
 
-vim.api.nvim_create_user_command("ReviewTrack", function()
-  if track.win and vim.api.nvim_win_is_valid(track.win) then
-    close_track()
-    return
-  end
+-- Open the pane in the current tab (closing it wherever it was)
+local function open_track()
+  close_track()
   track.root, track.ref, track.path = toplevel(), latest_pr_ref(), nil
   local from = vim.api.nvim_get_current_win()
   vim.cmd("botright new")
   track.win, track.buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
   vim.bo.buftype, vim.bo.bufhidden, vim.bo.swapfile = "nofile", "wipe", false
   vim.api.nvim_set_current_win(from)
-  -- the autocmds live only while the pane is open; closing it any way (,ot, :q) removes them
+  -- the autocmds live only while the pane is open; closing it any way (,ot, :q, closing diffview) removes them
   local group = vim.api.nvim_create_augroup(track_group, { clear = true })
   vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "CursorMoved" }, {
     group = group,
+    callback = function() vim.schedule(refresh_track) end,
+  })
+  -- diffview swapping the file in its windows (the focus may stay in its file panel)
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "DiffviewDiffBufWinEnter",
     callback = function() vim.schedule(refresh_track) end,
   })
   vim.api.nvim_create_autocmd("WinClosed", {
@@ -265,7 +322,18 @@ vim.api.nvim_create_user_command("ReviewTrack", function()
     callback = function() vim.schedule(close_track) end,
   })
   refresh_track()
+end
+
+-- ,ot: close the pane if it's in this tab, else open it here
+vim.api.nvim_create_user_command("ReviewTrack", function()
+  if track.win and vim.api.nvim_win_is_valid(track.win)
+      and vim.api.nvim_win_get_tabpage(track.win) == vim.api.nvim_get_current_tabpage() then
+    close_track()
+  else
+    open_track()
+  end
 end, {})
+vim.api.nvim_create_user_command("ReviewTrackOpen", open_track, {})
 
 local map = vim.keymap.set
 map('n', ',oo', ':ReviewChanges<CR>', { desc = 'Review: all branch changes vs base' })
@@ -277,7 +345,7 @@ map('n', ',og', ':ReviewGlobPR<CR>', { desc = 'Review: pick one of the glob\'s P
 map('n', ',oH', ':ReviewGlobPRCommits<CR>', { desc = 'Review: the picked PR\'s commits' })
 map('n', ',ol', ':ReviewSince<CR>', { desc = 'Review: this file from the picked PR to the latest' })
 map('n', ',oG', ':ReviewGenerations<CR>', { desc = 'Review: the glob\'s squash commits on the base branch' })
-map('n', ',ot', ':ReviewTrack<CR>', { desc = 'Review: bottom pane with this file at the latest PR head (toggle)' })
+map('n', ',ot', ':ReviewTrack<CR>', { desc = 'Review: bottom pane diffing this file against the latest PR head (toggle; ,og opens it)' })
 -- Comments in review mode stay pending (only you see them) until ,os submits them
 map('n', ',or', ':Octo review<CR>', { desc = 'PR: start or resume a review' })
 map('n', ',oc', ':Octo review comments<CR>', { desc = 'PR: pending review comments' })
