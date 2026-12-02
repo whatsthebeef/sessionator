@@ -105,7 +105,7 @@ local function glob_prs(id)
 end
 
 -- Pick one of the glob's PRs, then call done(pr) with it fetched
-local function pick_pr(done)
+local function pick_pr(done, which)
   local id = glob_id()
   if id == nil then
     vim.notify("Not a glob's worktree", vim.log.levels.ERROR)
@@ -114,16 +114,11 @@ local function pick_pr(done)
   local prs = glob_prs(id)
   if prs == nil then return end
   if #prs == 0 then
-    vim.notify(id .. " has no PRs", vim.log.levels.WARN)
+    -- asked for the latest (sstor --look): no PRs just means nothing to show
+    if which ~= "latest" then vim.notify(id .. " has no PRs", vim.log.levels.WARN) end
     return
   end
-  vim.ui.select(prs, {
-    prompt = id .. " PRs (newest first)",
-    format_item = function(pr)
-      local when = type(pr.mergedAt) == "string" and (" " .. pr.mergedAt:sub(1, 10)) or ""
-      return "#" .. pr.number .. " " .. pr.state:lower() .. when .. "  " .. pr.title
-    end,
-  }, function(pr)
+  local function use(pr)
     if pr == nil then return end
     local fetched = fetch_pr(id, tostring(pr.number))
     -- the newest PR too, for the ,ot pane (refs/look/<id>/<newest>)
@@ -132,11 +127,27 @@ local function pick_pr(done)
       picked = fetched
       done(fetched)
     end
-  end)
+  end
+  if which == "latest" then return use(prs[1]) end
+  if which ~= nil then
+    for _, pr in ipairs(prs) do
+      if tostring(pr.number) == which then return use(pr) end
+    end
+    vim.notify("#" .. which .. " is not one of " .. id .. "'s PRs", vim.log.levels.ERROR)
+    return
+  end
+  vim.ui.select(prs, {
+    prompt = id .. " PRs (newest first)",
+    format_item = function(pr)
+      local when = type(pr.mergedAt) == "string" and (" " .. pr.mergedAt:sub(1, 10)) or ""
+      return "#" .. pr.number .. " " .. pr.state:lower() .. when .. "  " .. pr.title
+    end,
+  }, use)
 end
 
--- One PR's changes, as they were (both sides are commits, not the working tree), with the ,ot pane below
-vim.api.nvim_create_user_command("ReviewGlobPR", function()
+-- One PR's changes, as they were (both sides are commits, not the working tree), with the ,ot pane below.
+-- No argument: pick one; "latest": the newest PR (what sstor --look opens); a number: that PR.
+vim.api.nvim_create_user_command("ReviewGlobPR", function(opts)
   pick_pr(function(pr)
     -- open the pane once diffview's tab and windows exist
     vim.api.nvim_create_autocmd("User", {
@@ -145,8 +156,8 @@ vim.api.nvim_create_user_command("ReviewGlobPR", function()
       callback = function() vim.schedule(function() vim.cmd("ReviewTrackOpen") end) end,
     })
     vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
-  end)
-end, {})
+  end, opts.args ~= "" and opts.args or nil)
+end, { nargs = "?" })
 
 -- The picked PR's commits, one at a time (picks one first if none is picked)
 vim.api.nvim_create_user_command("ReviewGlobPRCommits", function()
