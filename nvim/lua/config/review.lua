@@ -73,8 +73,11 @@ local function glob_id()
   return branch:match("^(s%d+[ftbh]%d+)$") or root:match("%-(s%d+[ftbh]%d+)$")
 end
 
--- The PR picked with ,og: { number, ref, base } (base: where its branch last took in the base branch)
+-- The PR on show (,og, ,on, ,oN): { number, ref, base, index, view } (base: where its branch last took in
+-- the base branch; index: its place in the glob's PRs, oldest first; view: its diffview)
 local picked = nil
+-- The glob's PRs, oldest first: { id, list }. Listed once; ,og lists them again
+local prs_cache = nil
 
 local function fetch_pr(id, number)
   local ref = "refs/look/" .. id .. "/" .. number
@@ -91,7 +94,7 @@ local function fetch_pr(id, number)
   return { number = number, ref = ref, base = base }
 end
 
--- The glob's PRs, newest first
+-- The glob's PRs, oldest first
 local function glob_prs(id)
   local out = vim.fn.system({ "gh", "pr", "list", "--head", id, "--state", "all", "--limit", "100",
     "--json", "number,state,title,mergedAt" })
@@ -100,69 +103,107 @@ local function glob_prs(id)
     return nil
   end
   local prs = vim.json.decode(out)
-  table.sort(prs, function(a, b) return a.number > b.number end)
+  table.sort(prs, function(a, b) return a.number < b.number end)
   return prs
 end
 
--- Pick one of the glob's PRs, then call done(pr) with it fetched
-local function pick_pr(done, which)
+-- The glob's PRs (listed again when refresh), or nil when there are none (quiet: without saying so)
+local function load_prs(refresh, quiet)
   local id = glob_id()
   if id == nil then
     vim.notify("Not a glob's worktree", vim.log.levels.ERROR)
-    return
+    return nil
   end
-  local prs = glob_prs(id)
-  if prs == nil then return end
-  if #prs == 0 then
-    -- asked for the latest (sstor --look): no PRs just means nothing to show
-    if which ~= "latest" then vim.notify(id .. " has no PRs", vim.log.levels.WARN) end
-    return
+  if refresh or prs_cache == nil or prs_cache.id ~= id then
+    local list = glob_prs(id)
+    if list == nil then return nil end
+    prs_cache = { id = id, list = list }
   end
-  local function use(pr)
-    if pr == nil then return end
-    local fetched = fetch_pr(id, tostring(pr.number))
-    -- the newest PR too, for the ,ot pane (refs/look/<id>/<newest>)
-    if fetched and prs[1].number ~= pr.number then fetch_pr(id, tostring(prs[1].number)) end
-    if fetched then
-      picked = fetched
-      done(fetched)
-    end
+  if #prs_cache.list == 0 then
+    if not quiet then vim.notify(id .. " has no PRs", vim.log.levels.WARN) end
+    return nil
   end
-  if which == "latest" then return use(prs[1]) end
-  if which ~= nil then
-    for _, pr in ipairs(prs) do
-      if tostring(pr.number) == which then return use(pr) end
-    end
-    vim.notify("#" .. which .. " is not one of " .. id .. "'s PRs", vim.log.levels.ERROR)
-    return
-  end
-  vim.ui.select(prs, {
-    prompt = id .. " PRs (newest first)",
-    format_item = function(pr)
-      local when = type(pr.mergedAt) == "string" and (" " .. pr.mergedAt:sub(1, 10)) or ""
-      return "#" .. pr.number .. " " .. pr.state:lower() .. when .. "  " .. pr.title
-    end,
-  }, use)
+  return prs_cache
 end
 
--- One PR's changes, as they were (both sides are commits, not the working tree), with the ,ot pane below.
--- No argument: pick one; "latest": the newest PR (what sstor --look opens); a number: that PR.
-vim.api.nvim_create_user_command("ReviewGlobPR", function(opts)
-  pick_pr(function(pr)
-    -- open the pane once diffview's tab and windows exist
-    vim.api.nvim_create_autocmd("User", {
-      pattern = "DiffviewViewOpened",
-      once = true,
-      callback = function() vim.schedule(function() vim.cmd("ReviewTrackOpen") end) end,
-    })
-    vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
-  end, opts.args ~= "" and opts.args or nil)
-end, { nargs = "?" })
+-- Fetch the index'th PR (and the newest, for the ,ot pane) and make it the picked one
+local function select_pr(cache, index)
+  local info = cache.list[index]
+  local pr = fetch_pr(cache.id, tostring(info.number))
+  if pr == nil then return nil end
+  local newest = cache.list[#cache.list]
+  if newest.number ~= info.number then fetch_pr(cache.id, tostring(newest.number)) end
+  pr.index = index
+  picked = pr
+  return pr
+end
 
--- The picked PR's commits, one at a time (picks one first if none is picked)
+-- The index'th PR's changes, as they were (both sides are commits, not the working tree), in place of the
+-- previous PR's diffview, with the ,ot pane below
+local function show_pr(cache, index)
+  local prev = picked and picked.view
+  local pr = select_pr(cache, index)
+  if pr == nil then return end
+  if prev and vim.api.nvim_tabpage_is_valid(prev.tabpage) then
+    vim.api.nvim_set_current_tabpage(prev.tabpage)
+    if require("diffview.lib").get_current_view() == prev then vim.cmd("DiffviewClose") end
+  end
+  -- once diffview's tab and windows exist: remember the view and open the pane
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "DiffviewViewOpened",
+    once = true,
+    callback = function()
+      pr.view = require("diffview.lib").get_current_view()
+      vim.schedule(function() vim.cmd("ReviewTrackOpen") end)
+    end,
+  })
+  vim.cmd("DiffviewOpen " .. pr.base .. ".." .. pr.ref)
+  local info = cache.list[index]
+  vim.notify(string.format("PR #%d (%d of %d, %s): %s", info.number, index, #cache.list, info.state:lower(), info.title))
+end
+
+-- ,og: the glob's oldest PR (the PRs are listed again); with a number, that PR. ! says nothing when there
+-- are no PRs (sstor --look)
+vim.api.nvim_create_user_command("ReviewGlobPR", function(opts)
+  local cache = load_prs(true, opts.bang)
+  if cache == nil then return end
+  local index = 1
+  if opts.args ~= "" then
+    index = nil
+    for i, info in ipairs(cache.list) do
+      if tostring(info.number) == opts.args then index = i end
+    end
+    if index == nil then
+      vim.notify("#" .. opts.args .. " is not one of " .. cache.id .. "'s PRs", vim.log.levels.ERROR)
+      return
+    end
+  end
+  show_pr(cache, index)
+end, { nargs = "?", bang = true })
+
+-- ,on / ,oN: the next (newer) or previous (older) PR; the oldest when none is on show
+local function step_pr(delta)
+  local cache = load_prs(false)
+  if cache == nil then return end
+  if picked == nil then return show_pr(cache, 1) end
+  local index = picked.index + delta
+  if index < 1 or index > #cache.list then
+    vim.notify("Already on the " .. (delta > 0 and "newest" or "oldest") .. " PR", vim.log.levels.INFO)
+    return
+  end
+  show_pr(cache, index)
+end
+vim.api.nvim_create_user_command("ReviewGlobPRNext", function() step_pr(1) end, {})
+vim.api.nvim_create_user_command("ReviewGlobPRPrev", function() step_pr(-1) end, {})
+
+-- The picked PR's commits, one at a time (the oldest PR when none is picked)
 vim.api.nvim_create_user_command("ReviewGlobPRCommits", function()
-  local open = function(pr) vim.cmd("DiffviewFileHistory --range=" .. pr.base .. ".." .. pr.ref) end
-  if picked then open(picked) else pick_pr(open) end
+  local pr = picked
+  if pr == nil then
+    local cache = load_prs(false)
+    pr = cache and select_pr(cache, 1) or nil
+  end
+  if pr then vim.cmd("DiffviewFileHistory --range=" .. pr.base .. ".." .. pr.ref) end
 end, {})
 
 -- The repo path of the file you're on: diffview's current entry, else the buffer's file (root: the repo's top level)
@@ -202,7 +243,7 @@ vim.api.nvim_create_user_command("ReviewGenerations", function()
   vim.cmd("DiffviewFileHistory --range=" .. base_ref() .. " --grep=^" .. id .. ":")
 end, {})
 
--- The PR picked with ,og; else the current branch's PR; else the glob's latest PR
+-- The PR on show (,og, ,on, ,oN); else the current branch's PR; else the glob's latest PR
 vim.api.nvim_create_user_command("ReviewPR", function()
   local number = picked and picked.number or nil
   if number == nil then
@@ -212,7 +253,7 @@ vim.api.nvim_create_user_command("ReviewPR", function()
   if number == nil then
     local id = glob_id()
     local prs = id and glob_prs(id) or nil
-    number = prs and prs[1] and tostring(prs[1].number) or nil
+    number = prs and #prs > 0 and tostring(prs[#prs].number) or nil
   end
   if number == nil then
     vim.notify("No PR for this branch", vim.log.levels.ERROR)
@@ -352,7 +393,9 @@ map('n', ',oh', ':ReviewCommits<CR>', { desc = 'Review: branch commits' })
 map('n', ',of', ':ReviewFile<CR>', { desc = 'Review: branch commits to this file' })
 map('n', ',oq', ':DiffviewClose<CR>', { desc = 'Review: close diff view' })
 map('n', ',op', ':ReviewPR<CR>', { desc = 'PR: comments, reviews and approvals (the ,og pick, else the branch\'s)' })
-map('n', ',og', ':ReviewGlobPR<CR>', { desc = 'Review: pick one of the glob\'s PRs (any generation) and show its changes' })
+map('n', ',og', ':ReviewGlobPR<CR>', { desc = 'Review: the glob\'s oldest PR\'s changes (,on / ,oN: newer / older PR)' })
+map('n', ',on', ':ReviewGlobPRNext<CR>', { desc = 'Review: the next (newer) PR\'s changes' })
+map('n', ',oN', ':ReviewGlobPRPrev<CR>', { desc = 'Review: the previous (older) PR\'s changes' })
 map('n', ',oH', ':ReviewGlobPRCommits<CR>', { desc = 'Review: the picked PR\'s commits' })
 map('n', ',ol', ':ReviewSince<CR>', { desc = 'Review: this file from the picked PR to the latest' })
 map('n', ',oG', ':ReviewGenerations<CR>', { desc = 'Review: the glob\'s squash commits on the base branch' })

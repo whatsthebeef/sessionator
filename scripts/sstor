@@ -199,7 +199,8 @@ Slop globs (through the slop CLI; board from SLOP_BOARD in .slop/slop.conf):
                           are. A new worktree runs slop work --look (a plain Claude session to ask
                           about the glob, no /run-glob); a reused one continues its conversation.
                           A merged glob whose branch is gone opens detached on its latest PR's
-                          head (refs/pull/<n>/head); in nvim ,og picks any generation's PR
+                          head (refs/pull/<n>/head). nvim opens on the oldest PR's changes;
+                          ,on / ,oN step through the newer and older PRs
   --take-over             Ignored: slop work asks in the claude window before stopping an active run
   --teleport              With --glob: insist on carrying on the glob's routine session (claude
                           --teleport), even when it isn't your routine or the checkout has a
@@ -467,7 +468,7 @@ if [[ -n "$GLOB" ]]; then
     if ! git -C "$REPO_DIR" fetch -q origin "$GLOB" 2>/dev/null; then
       if $LOOK; then
         # Merged and its branch deleted: GitHub keeps every PR's commits at refs/pull/<n>/head, so
-        # look at the latest generation's PR head (detached). nvim's ,og picks any generation's PR.
+        # look at the latest generation's PR head (detached). nvim's ,on / ,oN step through the PRs.
         LATEST_PR=$(fetch_glob_prs "$REPO_DIR" "$GLOB") || exit 1
         if [[ -z "$LATEST_PR" ]]; then
           echo "sstor: $GLOB has no branch or PR to look at yet (not started)" >&2
@@ -1071,8 +1072,9 @@ tmux new-window  -t "$SESSION":$WINDOW -n console -c "$START_DIR"
 WINDOW=$((WINDOW + 1))
 tmux new-window  -t "$SESSION":$WINDOW -n editor -c "$START_DIR"
 if [[ -n "$GLOB" ]] && $LOOK; then
-  # Looking at a glob: open on the newest PR's changes (as ,og would), with the ,ot pane; nothing when it has no PR
-  tmux send-keys -t "$SESSION":$WINDOW "nvim -c 'Git | only' -c 'ReviewGlobPR ${LATEST_PR:-latest}'" C-m
+  # Looking at a glob: open on its oldest PR's changes (,og), with the ,ot pane; ,on / ,oN step through the
+  # newer and older PRs. Nothing when it has no PR.
+  tmux send-keys -t "$SESSION":$WINDOW "nvim -c 'Git | only' -c 'ReviewGlobPR!'" C-m
 else
   tmux send-keys -t "$SESSION":$WINDOW "nvim -c 'Git | only'" C-m
 fi
