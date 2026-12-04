@@ -416,10 +416,11 @@ fi
 
 # Fetches each of a glob's PRs (one per generation, all with the glob's ID as head) from
 # refs/pull/<n>/head into refs/look/<id>/<n>, which outlive the branch. Prints the latest PR's number,
-# or nothing when the glob has no PR.
+# or nothing when the glob has no PR with changes.
 fetch_glob_prs() {
   local dir="$1" id="$2" numbers n refspecs=()
-  numbers=$(cd "$dir" && gh pr list --head "$id" --state all --limit 100 --json number -q '.[].number') || {
+  # PRs with no changes (a discarded attempt holding only the `<id>: start` commit) are left out.
+  numbers=$(cd "$dir" && gh pr list --head "$id" --state all --limit 100 --json number,changedFiles -q '.[] | select(.changedFiles > 0) | .number') || {
     echo "sstor: could not list $id's PRs (gh pr list)" >&2
     return 1
   }

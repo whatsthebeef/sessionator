@@ -3,6 +3,9 @@
 ---vim.g.tempDir = "~/dev/.swptmp/"
 vim.g.tempDir = "~/dev/.swptmp/"
 
+-- Before lazy loads: lazy maps plugin keys with <leader> as it loads them
+vim.g.mapleader = ','
+
 -------- Plugins
 
 require("config.lazy")
@@ -15,7 +18,6 @@ require("config.review")
 
 ---------- General
 
-vim.g.mapleader = ','
 vim.cmd('syntax enable');
 
 ------------------- Configuration --------------------

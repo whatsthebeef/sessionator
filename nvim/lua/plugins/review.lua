@@ -10,8 +10,14 @@ return {
       },
       keymaps = {
         file_panel = {
-          { "n", "<C-f>", false },
-          { "n", "<C-b>", false },
+          { "n", "<C-f>", function()
+            local count = vim.api.nvim_win_get_height(0)
+            vim.cmd("normal! " .. count .. "j")
+          end, { desc = "Page down in file panel" } },
+          { "n", "<C-b>", function()
+            local count = vim.api.nvim_win_get_height(0)
+            vim.cmd("normal! " .. count .. "k")
+          end, { desc = "Page up in file panel" } },
         },
       },
       hooks = {

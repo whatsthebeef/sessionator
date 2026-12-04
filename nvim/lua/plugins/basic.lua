@@ -42,7 +42,11 @@ return {
       enable_cmds = true,
     },
     keys = {
-      { "<leader>v", function() require("tfm").open() end, desc = "Open vifm" },
+      { "<leader>v", function()
+        local path = vim.fn.expand("%:p")
+        if path == "" then path = vim.fn.getcwd() end
+        require("tfm").open(path)
+      end, desc = "Open vifm" },
     },
   },
 }

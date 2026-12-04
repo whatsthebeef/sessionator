@@ -97,12 +97,13 @@ end
 -- The glob's PRs, oldest first
 local function glob_prs(id)
   local out = vim.fn.system({ "gh", "pr", "list", "--head", id, "--state", "all", "--limit", "100",
-    "--json", "number,state,title,mergedAt" })
+    "--json", "number,state,title,mergedAt,changedFiles" })
   if vim.v.shell_error ~= 0 then
     vim.notify("gh pr list failed: " .. out, vim.log.levels.ERROR)
     return nil
   end
-  local prs = vim.json.decode(out)
+  -- A PR with no changes (a discarded attempt holding only the `<id>: start` commit) would open an empty diff
+  local prs = vim.tbl_filter(function(pr) return (pr.changedFiles or 0) > 0 end, vim.json.decode(out))
   table.sort(prs, function(a, b) return a.number < b.number end)
   return prs
 end
@@ -120,7 +121,7 @@ local function load_prs(refresh, quiet)
     prs_cache = { id = id, list = list }
   end
   if #prs_cache.list == 0 then
-    if not quiet then vim.notify(id .. " has no PRs", vim.log.levels.WARN) end
+    if not quiet then vim.notify(id .. " has no PRs with changes", vim.log.levels.WARN) end
     return nil
   end
   return prs_cache
@@ -357,6 +358,7 @@ local function open_track()
   track.root, track.ref, track.path = toplevel(), latest_pr_ref(), nil
   local from = vim.api.nvim_get_current_win()
   vim.cmd("botright new")
+  vim.cmd("resize +" .. 10)
   track.win, track.buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
   vim.bo.buftype, vim.bo.bufhidden, vim.bo.swapfile = "nofile", "wipe", false
   vim.api.nvim_set_current_win(from)
