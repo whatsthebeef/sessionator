@@ -19,7 +19,7 @@ require("dap").adapters["pwa-node"] = {
   executable = {
     command = "node",
     -- 💀 Make sure to update this path to point to your installation
-    args = {"/Users/john/.local/share/nvim/js-debug/src/dapDebugServer.js", "${port}"},
+    args = {vim.fn.stdpath("data") .. "/js-debug/src/dapDebugServer.js", "${port}"},
   }
 }
 
