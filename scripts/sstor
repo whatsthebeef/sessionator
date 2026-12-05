@@ -327,10 +327,10 @@ REMOTE_SYNC
     for arg in "${REMOTE_ARGS[@]}"; do
       REMOTE_CMD+=" $(printf '%q' "$arg")"
     done
-    exec ssh -t "$REMOTE_HOST" "$REMOTE_CMD"
+    exec ssh -t "$REMOTE_HOST" "bash -lc $(printf '%q' "$REMOTE_CMD")"
   fi
 
-  exec ssh -t "$REMOTE_HOST" 'sstor -p sessionator'
+  exec ssh -t "$REMOTE_HOST" 'bash -lc "sstor -p sessionator"'
 fi
 
 # Infer project from current directory if not specified
