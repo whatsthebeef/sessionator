@@ -4,20 +4,24 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Install dependencies
-for cmd in tmux nvim vifm; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "Installing $cmd..."
-    if command -v apt-get >/dev/null 2>&1; then
-      sudo apt-get install -y "$cmd"
-    elif command -v yum >/dev/null 2>&1; then
-      sudo yum install -y "$cmd"
-    elif command -v pacman >/dev/null 2>&1; then
-      sudo pacman -S --noconfirm "$cmd"
-    else
-      echo "WARNING: $cmd not found and no known package manager to install it"
-    fi
+install_pkg() {
+  local cmd="$1" pkg="${2:-$1}"
+  if command -v "$cmd" >/dev/null 2>&1; then return 0; fi
+  echo "Installing $pkg..."
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get install -y "$pkg"
+  elif command -v yum >/dev/null 2>&1; then
+    sudo yum install -y "$pkg"
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --noconfirm "$pkg"
+  else
+    echo "WARNING: $cmd not found and no known package manager to install it"
   fi
-done
+}
+
+install_pkg tmux
+install_pkg nvim neovim
+install_pkg vifm
 
 # Symlinks
 mkdir -p ~/.config
