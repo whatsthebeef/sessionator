@@ -106,7 +106,7 @@ hs.hotkey.bind({"alt"}, "T", function()
       repeat with w in windows
         repeat with t in tabs of w
           repeat with s in sessions of t
-            if name of s does not contain "mushroom" then
+            if name of s does not contain "mushroom" and name of s does not contain "ssh" then
               select t
               set index of w to 1
               return
@@ -187,7 +187,7 @@ local function focusOrCreateRemote(host, command)
       repeat with w in windows
         repeat with t in tabs of w
           repeat with s in sessions of t
-            if name of s contains "]] .. host .. [[" then
+            if name of s contains "]] .. host .. [[" or name of s contains "ssh" then
               select t
               set index of w to 1
               set found to true
