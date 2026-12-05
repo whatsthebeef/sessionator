@@ -4,12 +4,7 @@
 export DEV=${HOME}/dev
 export AWS_DEFAULT_REGION=us-east-1
 
-##### Initializations (must run before PATH so their paths are available)
-
-BASH_SILENCE_DEPRECATION_WARNING=1
-export BASH_SILENCE_DEPRECATION_WARNING
-
-[ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
+##### Initializations
 
 export NVM_DIR="$HOME/.nvm"
     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
@@ -17,19 +12,17 @@ export NVM_DIR="$HOME/.nvm"
 
 [[ -s "$HOME/.rvm/scripts/rvm" ]] && source "$HOME/.rvm/scripts/rvm" # Load RVM into a shell session *as a function*
 
+##### macOS-specific
+[[ "$(uname)" == "Darwin" ]] && source "$HOME/dev/sessionator/.bash_profile.darwin"
+
 ##### Path
 
-PATH=${HOMEBREW_PREFIX}/opt/gnu-sed/libexec/gnubin:${PATH}
 PATH=/usr/local/bin:${PATH}
 PATH=${HOME}/.local/bin:${PATH}
 PATH=${PATH}:${HOME}/.rvm/bin # Add RVM to PATH for scripting
 PATH=${ANDROID_HOME}/platform-tools:${PATH}
 PATH="$HOME/.yarn/bin:$HOME/.config/yarn/global/node_modules/.bin:$PATH"
-[ -d /opt/homebrew/bin ] && PATH=/opt/homebrew/bin:$PATH
-[ -d /opt/homebrew/opt/openjdk/bin ] && PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
-[ -d /opt/homebrew/opt/libpq/bin ] && PATH="/opt/homebrew/opt/libpq/bin:$PATH"
 PATH="$HOME/.config/scripts:$PATH"
-[ -d "/Applications/Codex.app/Contents/Resources" ] && PATH="/Applications/Codex.app/Contents/Resources:$PATH"
 
 export PATH
 
@@ -40,8 +33,6 @@ export PL_ENV=dev
 export DL=${HOME}/Downloads
 export VIMHOME=${HOME}/.configs/nvim
 
-export SHELL_SESSION_HISTORY=0
-
 export MYVIFMRC=${HOME}/.vifmrc
 
 export EDITOR=nvim
@@ -49,8 +40,6 @@ export EDITOR=nvim
 export MYSHELL=$(ps $$ | awk 'NR>1 {print $5}')
 
 ##### Config
-
-# cd ~/dev/pocketlab-notebook
 
 # avoid duplicates..
 export HISTCONTROL=ignoredups:erasedups
@@ -60,9 +49,6 @@ shopt -s histappend || true
 
 # After each command, save and reload history
 PROMPT_COMMAND="history -a; history -c; history -r"
-
-# don't set resource limits
-ulimit -n unlimited 2>/dev/null || true
 
 # Vim in bash
 if [[ $MYSHELL =~ bash ]];
@@ -131,16 +117,7 @@ cursor_background_white=112 # same color 112-127
 
 cursor_styles="\e[?${cursor_style_full_block};${cursor_foreground_black};${cursor_background_green};c" # only seems to work in tty
 
-##### Rails
-
-[ -x /opt/homebrew/opt/postgresql@14/bin/postgres ] && alias mypgsql="/opt/homebrew/opt/postgresql@14/bin/postgres -D /opt/homebrew/var/postgresql@14 -U postgres"
-
 ##### Node
 
 # nodejs
 nvm use 24 > /dev/null 2>&1
-
-##### Git (symlinked from repo by install.sh)
-
-# Added by Antigravity
-export PATH="/Users/john/.antigravity/antigravity/bin:$PATH"

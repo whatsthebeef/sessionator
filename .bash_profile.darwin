@@ -1,0 +1,21 @@
+##### macOS-specific configuration
+
+eval "$(/opt/homebrew/bin/brew shellenv)"
+
+PATH=/opt/homebrew/bin:$PATH
+PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
+PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+PATH="/Applications/Codex.app/Contents/Resources:$PATH"
+PATH=${HOMEBREW_PREFIX}/opt/gnu-sed/libexec/gnubin:${PATH}
+
+BASH_SILENCE_DEPRECATION_WARNING=1
+export BASH_SILENCE_DEPRECATION_WARNING
+
+export SHELL_SESSION_HISTORY=0
+
+ulimit -n unlimited
+
+alias mypgsql="/opt/homebrew/opt/postgresql@14/bin/postgres -D /opt/homebrew/var/postgresql@14 -U postgres"
+
+# Added by Antigravity
+export PATH="/Users/john/.antigravity/antigravity/bin:$PATH"
