@@ -43,6 +43,12 @@ for rc in ~/.bash_profile ~/.bashrc; do
   fi
 done
 
+# Claude Code user settings (base config if none exists)
+mkdir -p ~/.claude
+if [[ ! -f ~/.claude/settings.json ]]; then
+  cp "$REPO_DIR/claude/settings.json" ~/.claude/settings.json
+fi
+
 # ── macOS only ──────────────────────────────────────────────
 
 if [[ "$PLATFORM" == "Darwin" ]]; then

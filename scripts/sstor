@@ -1109,7 +1109,7 @@ WINDOW=1
 # Window 1: claude
 tmux new-session -d -s "$SESSION" -c "$START_DIR" -n claude ${AWS_SESSION_ENV[@]+"${AWS_SESSION_ENV[@]}"}
 if $NO_SLOP; then
-  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
+  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue || claude' C-m
 elif [[ -n "$GLOB" ]] && $TELEPORT; then
   # Asked for explicitly: carry on the routine's cloud conversation.
   tmux send-keys -t "$SESSION":$WINDOW "slop work $GLOB --teleport${ENV_NAME:+ --env $ENV_NAME}" C-m
@@ -1126,9 +1126,9 @@ elif [[ -n "$GLOB" ]] && $GLOB_WORKTREE_NEW; then
   tmux send-keys -t "$SESSION":$WINDOW "slop work $GLOB${ENV_NAME:+ --env $ENV_NAME}" C-m
 elif [[ -n "$GLOB" ]]; then
   # A reused worktree may hold work in progress, which slop work refuses: carry on its conversation.
-  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
+  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue || claude' C-m
 else
-  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue' C-m
+  tmux send-keys -t "$SESSION":$WINDOW 'claude --continue || claude' C-m
 fi
 
 # Window 2: console

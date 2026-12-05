@@ -1,0 +1,13 @@
+{
+  "editorMode": "vim",
+  "theme": "light",
+  "permissions": {
+    "deny": [
+      "Edit(~/.aws/**)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(~/.aws/**)",
+      "Read(~/.ssh/**)"
+    ]
+  }
+}
