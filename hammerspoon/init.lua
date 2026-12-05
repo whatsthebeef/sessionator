@@ -98,7 +98,27 @@ end
 
 -- Alt+B/T/D/W/S/G -> focus apps (same letters you used before)
 hs.hotkey.bind({"alt"}, "B", function() focusChrome() end)
-hs.hotkey.bind({"alt"}, "T", function() focusApp("com.googlecode.iterm2") end)
+hs.hotkey.bind({"alt"}, "T", function()
+  hs.application.launchOrFocusByBundleID("com.googlecode.iterm2")
+  local script = [[
+    tell application "iTerm2"
+      activate
+      repeat with w in windows
+        repeat with t in tabs of w
+          repeat with s in sessions of t
+            if name of s does not contain "mushroom" then
+              select t
+              set index of w to 1
+              return
+            end if
+          end repeat
+        end repeat
+      end repeat
+    end tell
+  ]]
+  hs.osascript.applescript(script)
+  withFocusedWindow(function(w) snap(w, UNITS.full) end)
+end)
 hs.hotkey.bind({"alt"}, "D", function() focusApp("com.google.Chrome.app.jojdhmlcnakilabhnnmaclkdocikbjed") end)
 hs.hotkey.bind({"alt"}, "W", function() focusApp("net.whatsapp.WhatsApp") end)
 hs.hotkey.bind({"alt"}, "S", function() focusApp("com.tinyspeck.slackmacgap") end)
@@ -156,6 +176,45 @@ end)
 
 hs.hotkey.bind({"alt"}, "P", function()
   focusChromeTab("app-int.thepocketlab.com", "https://app-int.thepocketlab.com")
+end)
+
+-- Focus or create an iTerm2 window connected to a remote host
+local function focusOrCreateRemote(host, command)
+  local script = [[
+    tell application "iTerm2"
+      activate
+      set found to false
+      repeat with w in windows
+        repeat with t in tabs of w
+          repeat with s in sessions of t
+            if name of s contains "]] .. host .. [[" then
+              select t
+              set index of w to 1
+              set found to true
+              exit repeat
+            end if
+          end repeat
+          if found then exit repeat
+        end repeat
+        if found then exit repeat
+      end repeat
+      if not found then
+        if (count of windows) is 0 then
+          create window with default profile command "]] .. command .. [["
+        else
+          tell current window to create tab with default profile command "]] .. command .. [["
+        end if
+      end if
+    end tell
+  ]]
+  local ok, err = hs.osascript.applescript(script)
+  if not ok then
+    hs.alert.show("iTerm remote error: " .. tostring(err))
+  end
+end
+
+hs.hotkey.bind({"alt"}, "R", function()
+  focusOrCreateRemote("mushroom", "/bin/bash -lc 'sstor --host mushroom'")
 end)
 
 -- ==================== Global Move/Resize Shortcuts ====================

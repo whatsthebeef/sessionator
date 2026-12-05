@@ -118,6 +118,7 @@ PROJECT=""
 INSTANCE=""
 FORCE=false
 NO_SLOP=false
+REMOTE_HOST=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -158,6 +159,15 @@ while [[ $# -gt 0 ]]; do
       echo "sstor: --review is gone: look at a glob with sstor --look <id>" >&2
       exit 2 ;;
     --deploy) DEPLOY=true ;;
+    --host=*) REMOTE_HOST="${1#--host=}" ;;
+    --host)
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        REMOTE_HOST="$2"; shift
+      elif [[ -n "${SSTOR_DEFAULT_HOST:-}" ]]; then
+        REMOTE_HOST="$SSTOR_DEFAULT_HOST"
+      else
+        echo "sstor: --host needs a hostname (or set SSTOR_DEFAULT_HOST)" >&2; exit 1
+      fi ;;
     -r|--reload)
       set +u
       source ~/.bash_profile
@@ -237,8 +247,15 @@ Slop:
   login                   slop login (sign in to slop in the browser)
   logout                  slop logout
 
+Remote:
+  --host <name>           Work on a remote host (SSH alias or user@host). Attaches to the
+                          remote's tmux (most recent session). With --glob, creates/attaches
+                          to that glob's session on the remote. With --sync, pushes sessionator
+                          updates to the remote. Must be run outside tmux.
+
 Config:
   --sync                  Re-run init (slop init + personal settings) in project/instance
+                          With --host: push sessionator to the remote and pull updates there
   --no-slop               Skip all slop integration (auto-detected when no SLOP_BOARD or slop CLI)
   -r, --reload            Reload bash profile and tmux config
 
@@ -270,6 +287,51 @@ HELP
   esac
   shift
 done
+
+# --host: forward to a remote machine via SSH
+if [[ -n "$REMOTE_HOST" ]]; then
+  if $SYNC; then
+    echo "sstor: syncing sessionator to $REMOTE_HOST" >&2
+    git -C "$HOME/dev/sessionator" push -u origin HEAD 2>&1 | sed 's/^/  /' >&2
+    REMOTE_URL=$(git -C "$HOME/dev/sessionator" remote get-url origin)
+    ssh "$REMOTE_HOST" bash -s -- "$REMOTE_URL" <<'REMOTE_SYNC'
+      set -eu
+      REPO_URL="$1"
+      if [ -d ~/dev/sessionator ]; then
+        cd ~/dev/sessionator && git pull
+      else
+        mkdir -p ~/dev
+        git clone "$REPO_URL" ~/dev/sessionator
+      fi
+      ~/dev/sessionator/install.sh
+      echo "sstor synced on $(hostname)"
+REMOTE_SYNC
+    echo "sstor: $REMOTE_HOST synced" >&2
+    exit 0
+  fi
+
+  if [[ -n "${TMUX:-}" ]]; then
+    echo "sstor: --host must be run outside tmux (except --sync)" >&2
+    exit 1
+  fi
+
+  if [[ -n "$GLOB" ]]; then
+    REMOTE_ARGS=()
+    [[ -n "$PROJECT" ]] && REMOTE_ARGS+=(--project "$PROJECT")
+    [[ -n "$ENV_NAME" ]] && REMOTE_ARGS+=(--env "$ENV_NAME")
+    [[ -n "$SERVER_CMD" ]] && REMOTE_ARGS+=(--server "$SERVER_CMD")
+    $LOOK && REMOTE_ARGS+=(--look "$GLOB") || REMOTE_ARGS+=(--glob "$GLOB")
+    $TELEPORT && REMOTE_ARGS+=(--teleport)
+    $NO_SLOP && REMOTE_ARGS+=(--no-slop)
+    REMOTE_CMD="sstor"
+    for arg in "${REMOTE_ARGS[@]}"; do
+      REMOTE_CMD+=" $(printf '%q' "$arg")"
+    done
+    exec ssh -t "$REMOTE_HOST" "$REMOTE_CMD"
+  fi
+
+  exec ssh -t "$REMOTE_HOST" 'sstor -p sessionator'
+fi
 
 # Infer project from current directory if not specified
 if [[ -z "$PROJECT" ]]; then

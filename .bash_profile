@@ -92,11 +92,7 @@ alias ctr="tmux source-file ${HOME}/.tmux.conf"
 alias cvfr="source ${HOME}/.vifmrc"
 
 alias rmcon="ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=10 roger@mushroom"
-
-pdev() { sstor --project=pocketlab-notebook ${@:+-i "$@"} --server='cd ./services/app && yarn serve'; }
-bdev() { sstor --project=bluebonnetgpt ${@:+-i "$@"}; }
-sdev() { sstor --project=sessionator ${@:+-i "$@"}; }
-tdev() { sstor --project=tenmen ${@:+-i "$@"}; }
+export SSTOR_DEFAULT_HOST=roger@mushroom
 
 alias python="python3"
 
