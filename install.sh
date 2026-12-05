@@ -43,11 +43,25 @@ for rc in ~/.bash_profile ~/.bashrc; do
   fi
 done
 
-# Claude Code user settings (base config if none exists)
+# Claude Code user settings (merge base config into existing)
 mkdir -p ~/.claude
-if [[ ! -f ~/.claude/settings.json ]]; then
-  cp "$REPO_DIR/claude/settings.json" ~/.claude/settings.json
-fi
+python3 -c "
+import json, os
+base = json.load(open('$REPO_DIR/claude/settings.json'))
+target = os.path.expanduser('~/.claude/settings.json')
+existing = {}
+if os.path.exists(target):
+    existing = json.load(open(target))
+for k, v in base.items():
+    if k not in existing:
+        existing[k] = v
+    elif isinstance(v, dict) and isinstance(existing[k], dict):
+        for sk, sv in v.items():
+            if sk not in existing[k]:
+                existing[k][sk] = sv
+json.dump(existing, open(target, 'w'), indent=2)
+print('Claude settings merged')
+"
 
 # ── macOS only ──────────────────────────────────────────────
 
