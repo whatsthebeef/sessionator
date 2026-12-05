@@ -9,7 +9,7 @@ export AWS_DEFAULT_REGION=us-east-1
 BASH_SILENCE_DEPRECATION_WARNING=1
 export BASH_SILENCE_DEPRECATION_WARNING
 
-eval "$(/opt/homebrew/bin/brew shellenv)"
+[ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 
 export NVM_DIR="$HOME/.nvm"
     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
@@ -25,11 +25,11 @@ PATH=${HOME}/.local/bin:${PATH}
 PATH=${PATH}:${HOME}/.rvm/bin # Add RVM to PATH for scripting
 PATH=${ANDROID_HOME}/platform-tools:${PATH}
 PATH="$HOME/.yarn/bin:$HOME/.config/yarn/global/node_modules/.bin:$PATH"
-PATH=/opt/homebrew/bin:$PATH
-PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
-PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+[ -d /opt/homebrew/bin ] && PATH=/opt/homebrew/bin:$PATH
+[ -d /opt/homebrew/opt/openjdk/bin ] && PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
+[ -d /opt/homebrew/opt/libpq/bin ] && PATH="/opt/homebrew/opt/libpq/bin:$PATH"
 PATH="$HOME/.config/scripts:$PATH"
-PATH="/Applications/Codex.app/Contents/Resources:$PATH"
+[ -d "/Applications/Codex.app/Contents/Resources" ] && PATH="/Applications/Codex.app/Contents/Resources:$PATH"
 
 export PATH
 
@@ -62,7 +62,7 @@ shopt -s histappend || true
 PROMPT_COMMAND="history -a; history -c; history -r"
 
 # don't set resource limits
-ulimit -n unlimited
+ulimit -n unlimited 2>/dev/null || true
 
 # Vim in bash
 if [[ $MYSHELL =~ bash ]];
@@ -133,7 +133,7 @@ cursor_styles="\e[?${cursor_style_full_block};${cursor_foreground_black};${curso
 
 ##### Rails
 
-alias mypgsql="/opt/homebrew/opt/postgresql@14/bin/postgres -D /opt/homebrew/var/postgresql@14 -U postgres"
+[ -x /opt/homebrew/opt/postgresql@14/bin/postgres ] && alias mypgsql="/opt/homebrew/opt/postgresql@14/bin/postgres -D /opt/homebrew/var/postgresql@14 -U postgres"
 
 ##### Node
 
